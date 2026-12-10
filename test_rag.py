@@ -6,17 +6,22 @@ from pathlib import Path
 import time
 import traceback
 import unittest
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import faiss
 import numpy as np
+from typing import Any, cast
+from rag_artifacts import load_artifacts
+from rag_hybrid import answer_question, choose, retrieve
 
 
 def load_app_logic():
     source = Path('app.py').read_text(encoding='utf-8')
     env = dict(os=os, json=json, np=np, faiss=faiss, time=time, traceback=traceback,
-               client=Mock(), session_histories={}, HISTORY_TTL=1800,
+               client=Mock(), load_artifacts=load_artifacts, Any=Any, cast=cast,
+               answer_question=answer_question, choose=choose, retrieve=retrieve, session_histories={}, HISTORY_TTL=1800,
                VECTOR_PATH='data/vector_data.npy', INDEX_PATH='data/index.faiss',
                RESERVE_VECTOR_PATH='data/reserve_vector_data.npy',
                RESERVE_INDEX_PATH='data/reserve_index.faiss',
@@ -39,8 +44,9 @@ class RagTests(unittest.TestCase):
 
     def request(self, question, reserve, indices=None):
         e = self.e
-        e.update(request=SimpleNamespace(
-                     is_json=True,
+        e.update(UNANSWERED_SHEET="test-unanswered", insert_log_row=Mock(), datetime=datetime,
+                 request=SimpleNamespace(
+                     is_json=True, headers={"Origin": e["RESERVE_CHAT_ORIGIN"] if reserve else ""},
                      get_json=lambda **_kwargs: {'question': question, 'session_id': 'test'}),
                  jsonify=lambda x: x, GREETING_PATTERNS=[], base_prompt='SYSTEM',
                  expand_query=Mock(return_value='normal expanded'),
@@ -54,8 +60,18 @@ class RagTests(unittest.TestCase):
         e['reserve_index'] = Mock()
         for idx in (e['index'], e['reserve_index']):
             idx.search.return_value = (np.zeros((1, 7)), np.array([ids]))
-        e['client'].chat.completions.create.return_value = SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content='回答'))])
+        prefix = "r" if reserve else "n"
+        e['client'].embeddings.create.return_value = SimpleNamespace(data=[
+            SimpleNamespace(index=i, embedding=[0.0]*1536) for i in range(2)])
+        def completion(**kwargs):
+            docs = json.loads(kwargs["messages"][1]["content"])["documents"]
+            selected = [k for k in (prefix+"0", prefix+str(nfaq)) if k in docs]
+            payload = ({"ids": selected, "sufficient": bool(selected)}
+                       if kwargs["model"] == "gpt-5.6-luna" else
+                       {"status": "insufficient" if indices is not None else "answered",
+                        "answer": "回答", "conflict": False, "evidence_ids": selected})
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))])
+        e['client'].chat.completions.create.side_effect = completion
         result = e['chat']()
         return result
 
@@ -64,22 +80,20 @@ class RagTests(unittest.TestCase):
         e = self.e
         self.assertEqual(result['response'], '回答')
         e['reserve_index' if reserve else 'index'].search.assert_called_once()
-        e['index' if reserve else 'reserve_index'].search.assert_not_called()
+        if reserve:
+            e["index"].search.assert_called_once()
+        else:
+            e["reserve_index"].search.assert_not_called()
         e['expand_reserve_query' if reserve else 'expand_query'].assert_called_once_with(question, [])
         call = e['client'].chat.completions.create.call_args.kwargs
         self.assertEqual(call['model'], 'gpt-5.6-sol')
-        self.assertNotIn('temperature', call)
-        prompt = call['messages'][1]['content']
+        payload = json.loads(call['messages'][1]['content'])
         prefix = 'reserve_' if reserve else ''
-        self.assertIn('Q: ' + e[prefix+'faq_questions'][0], prompt)
-        self.assertIn('A: ' + e[prefix+'faq_answers'][0], prompt)
-        self.assertIn('【参考知識】' + e[prefix+'knowledge_contents'][0], prompt)
-        self.assertIn('ユーザーの質問: ' + question, prompt)
-        self.assertNotIn('expanded', prompt)
-        if reserve:
-            e['pf_matcher'].match.assert_not_called()
-        else:
-            e['pf_matcher'].match.assert_called_once_with(question, [])
+        texts = [doc["text"] for doc in payload["documents"].values()]
+        self.assertIn('Q: '+e[prefix+'faq_questions'][0]+'\nA: '+e[prefix+'faq_answers'][0], texts)
+        self.assertIn(e[prefix+'knowledge_contents'][0], texts)
+        self.assertEqual(payload["question"], question)
+        e['pf_matcher'].match.assert_called_once_with(question, [])
         e['log_chat_history'].assert_called_once()
 
     def test_reservation(self):
@@ -93,15 +107,14 @@ class RagTests(unittest.TestCase):
 
     def test_negative_indices(self):
         self.request('予約について', True, [-1]*7)
-        prompt = self.e['client'].chat.completions.create.call_args.kwargs['messages'][1]['content']
-        self.assertNotIn('【参考知識】', prompt)
-        self.assertNotIn('Q:', prompt)
+        for call in self.e['client'].chat.completions.create.call_args_list:
+            docs = json.loads(call.kwargs["messages"][1]["content"])["documents"]
+            self.assertNotIn("n-1", docs)
+            self.assertNotIn("r-1", docs)
 
     def test_empty_results(self):
-        self.e['metadata_note'] = ''
         result = self.request('予約について', True, [-1]*7)
-        self.assertIn('当社は', result['response'])
-        self.e['client'].chat.completions.create.assert_not_called()
+        self.assertIn('お問い合わせフォーム', result['response'])
 
     def test_blank_question(self):
         result = self.request('   ', False)
@@ -148,7 +161,7 @@ class RagTests(unittest.TestCase):
             self.assertEqual(corpus[nf+i], text)
             self.assertEqual(flags[nf+i], 'knowledge')
         for i, question in enumerate(e[prefix+'faq_questions']):
-            expected = question + ' ' + e[prefix+'faq_answers'][i] if prefix else question
+            expected = question + ' ' + e[prefix+'faq_answers'][i]
             self.assertEqual(corpus[i], expected)
 
     def test_index_mismatch_rejected(self):
@@ -173,10 +186,11 @@ class RagTests(unittest.TestCase):
             vector = e[prefix+'vector_data'][len(e[prefix+'faq_questions'])]
             self.request('予約について' if reserve else '製品について', reserve)
             e[prefix+'index'] = real_index
-            e['get_embedding'].return_value = vector
+            for row in e["client"].embeddings.create.return_value.data:
+                row.embedding = vector
             e['chat']()
-            prompt = e['client'].chat.completions.create.call_args.kwargs['messages'][1]['content']
-            self.assertIn(e[prefix+'knowledge_contents'][0], prompt)
+            prompt = json.loads(e['client'].chat.completions.create.call_args.kwargs['messages'][1]['content'])
+            self.assertIn(e[prefix+'knowledge_contents'][0], [x["text"] for x in prompt["documents"].values()])
 
     def test_faiss_small_and_empty(self):
         idx = faiss.IndexFlatL2(2)
@@ -188,7 +202,7 @@ class RagTests(unittest.TestCase):
         for filename, name in [('query_expander.py', 'expand_query'), ('expand_reserve_query.py', 'expand_reserve_query')]:
             tree = ast.parse(Path(filename).read_text(encoding='utf-8'))
             api = Mock()
-            env = {'openai': api}
+            env = {'openai': api, 'cast': cast, 'Any': Any}
             exec(compile(ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef)], type_ignores=[]), filename, 'exec'), env)
             for content in ['', '  ', None]:
                 api.chat.completions.create.return_value = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])

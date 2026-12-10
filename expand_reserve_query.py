@@ -5,6 +5,7 @@ from typing import Any, cast
 # 環境変数からAPIキーを読み込み
 # app.pyで設定済みであればスキップ可
 openai.api_key = os.getenv("OPENAI_API_KEY")
+openai.max_retries = 0
 
 
 def expand_reserve_query(user_input, session_history):
@@ -48,6 +49,7 @@ def expand_reserve_query(user_input, session_history):
             model="gpt-5.6-luna",
             messages=cast(Any, prompt),
             max_completion_tokens=512,
+            timeout=8.0,
         )
 
         return (
