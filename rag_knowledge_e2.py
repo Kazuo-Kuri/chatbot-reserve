@@ -1,5 +1,6 @@
 """Experimental E2. Keep the arithmetic and answer safety checks from E."""
 from decimal import DecimalException
+import re
 
 from rag_knowledge import (
     ANSWER_MODEL, CONTEXT_RULES, INSUFFICIENT, OUTSIDE, REVIEW_MODEL,
@@ -26,14 +27,22 @@ def answer_e2(client, question, rewritten, history, groups, documents, depth=15)
         result = ask(client, ANSWER_MODEL, CONTEXT_RULES + ANSWER_PROMPT + """
 提示したKnowledgeから適用条件を判断する。FAQ候補は意図・製品・適用条件が一致する場合のみ補助に使う。
 PSI業務の実行依頼には、実行の可否とは別に、資料にある利用者向け手順や窓口を答える。
-回答は質問の解決に必要な内容だけに絞る。解決に不要な補足に根拠がない場合は補足を省く。""",
+回答は質問の解決に必要な内容だけに絞る。手順は箇条書きで書く。
+質問の数値は原文の単位・表記で保持する。言い換えだけに出る換算値や前提は回答に使わない。
+操作を代行できなくても、根拠付きの利用者向け案内がある場合は answered とする。""",
                      {**context, "documents": evidence})
+        if isinstance(result.get("answer"), str):
+            result["answer"] = re.sub(r"(?m)^([ \t]*)[0-9]+[.)][ \t]+", r"\1- ", result["answer"])
         if result.get("status") == "outside" and result.get("conflict") is False:
             scope = ask(client, REVIEW_MODEL, CONTEXT_RULES +
                         'PSIの事業と関係がない場合だけJSON {"outside":true}。',
                         context)
             if scope.get("outside") is True:
                 return OUTSIDE, "outside", {}
+        if result.get("status") in ("outside", "insufficient") and result.get("evidence_ids"):
+            # A label can disagree with useful procedural guidance in the body.
+            # Any promoted guidance still needs primary evidence and independent review.
+            result["status"] = "answered"
         try:
             answer, status, cited = verified_answer(result, evidence, users)
         except (ValueError, DecimalException):
