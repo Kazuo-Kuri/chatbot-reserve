@@ -52,7 +52,7 @@ class SecurityTests(unittest.TestCase):
         module.pf_matcher.format_match_info.return_value = ""
         module.client = Mock()
         module.client.chat.completions.create.return_value = SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content="回答"))]
+            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"status":"answered","answer":"回答","conflict":False,"evidence_ids":["n0"]})))]
         )
         self.client = module.app.test_client()
 
@@ -150,14 +150,14 @@ class SecurityTests(unittest.TestCase):
 
     def test_sheets_log_failure_does_not_hide_generated_answer(self):
         self.module.client.chat.completions.create.return_value = SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content="申し訳ありませんが回答します"))]
+            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"status":"insufficient","conflict":False})))]
         )
         self.module.sheet_service.batchUpdate.return_value.execute.side_effect = RuntimeError(
             "mock sheets failure"
         )
         response = self.post_chat()
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.get_json()["response"], "申し訳ありませんが回答します")
+        self.assertIn("お問い合わせフォーム", response.get_json()["response"])
 
     def test_feedback_sheets_failure_returns_fixed_503(self):
         self.module.sheet_service.batchUpdate.return_value.execute.side_effect = RuntimeError(

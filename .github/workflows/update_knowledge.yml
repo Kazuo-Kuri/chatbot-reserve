@@ -14,6 +14,7 @@ concurrency:
 
 jobs:
   update-knowledge:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-22.04
     timeout-minutes: 30
 
@@ -31,7 +32,7 @@ jobs:
           python-version: '3.11'
 
       - name: 🔧 必要なパッケージをインストール
-        run: pip install gspread oauth2client numpy openai faiss-cpu python-dotenv
+        run: pip install -r requirements.txt gspread oauth2client
 
       - name: 🔐 credentials.json を書き出し
         run: echo '${{ secrets.GOOGLE_CREDENTIALS_JSON }}' > credentials.json
@@ -53,19 +54,19 @@ jobs:
             git fetch origin main
             git reset --hard origin/main
 
-            if ! python scripts/generate_knowledge.py; then
+            if ! python scripts/generate_knowledge.py || ! python rag_artifacts.py; then
               echo "Generation attempt $i failed."
               sleep $((i*20))
               continue
             fi
 
-            if git diff --quiet -- data/knowledge.json; then
+            if git diff --quiet -- data/knowledge.json data/vector_data.npy data/index.faiss data/index.faiss.manifest.json; then
               echo "No changes to commit."
               echo "changed=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
 
-            git add data/knowledge.json
+            git add data/knowledge.json data/vector_data.npy data/index.faiss data/index.faiss.manifest.json
             git commit -m "📘 Auto update knowledge.json"
 
             if git push origin HEAD:main; then

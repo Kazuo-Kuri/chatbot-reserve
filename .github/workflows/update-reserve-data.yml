@@ -9,11 +9,12 @@ permissions:
   contents: write
 
 concurrency:
-  group: reserve-data-update
+  group: chatbot-data-update
   cancel-in-progress: false
 
 jobs:
   update-reserve-data:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-22.04
     timeout-minutes: 30
 
@@ -33,7 +34,7 @@ jobs:
       - name: 🔧 必要なパッケージをインストール
         run: |
           pip install -r requirements.txt
-          pip install gspread oauth2client faiss-cpu python-dotenv
+          pip install gspread oauth2client
 
       - name: 🔐 credentials.json を書き出し
         run: echo '${{ secrets.GOOGLE_CREDENTIALS_JSON }}' > credentials.json
@@ -60,7 +61,7 @@ jobs:
 
             if ! python update_reserve_faq_and_rebuild.py || \
                ! python scripts/generate_reserve_knowledge.py || \
-               ! python rebuild_reserve_index.py; then
+               ! python rag_artifacts.py reserve; then
               echo "Generation attempt $i failed."
               sleep $((i*20))
               continue
@@ -70,7 +71,7 @@ jobs:
               data/reserve_faq.json \
               data/reserve_knowledge.json \
               data/reserve_vector_data.npy \
-              data/reserve_index.faiss; then
+              data/reserve_index.faiss data/reserve_index.faiss.manifest.json; then
               echo "No changes to commit."
               echo "changed=false" >> "$GITHUB_OUTPUT"
               exit 0
@@ -80,7 +81,7 @@ jobs:
               data/reserve_faq.json \
               data/reserve_knowledge.json \
               data/reserve_vector_data.npy \
-              data/reserve_index.faiss
+              data/reserve_index.faiss data/reserve_index.faiss.manifest.json
             git commit -m "📘 Update reserve FAQ, Knowledge and FAISS [skip ci]"
 
             if git push origin HEAD:main; then
