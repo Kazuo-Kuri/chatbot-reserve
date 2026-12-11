@@ -1,0 +1,83 @@
+name: Verify PSI OpenAI embedding key
+
+on:
+  push:
+    branches:
+      - codex/rag-d-linux-check
+    paths:
+      - .github/workflows/verify-openai-embedding-key.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: psi-openai-key-verification
+  cancel-in-progress: false
+
+jobs:
+  verify-embedding:
+    if: github.ref == 'refs/heads/codex/rag-d-linux-check'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    env:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.10.12'
+
+      - name: Verify one text-embedding-3-small request
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import sys
+          import urllib.error
+          import urllib.request
+
+          api_key = os.environ.get("OPENAI_API_KEY", "")
+          if not api_key:
+              print("FAIL: OPENAI_API_KEY secret is missing.")
+              sys.exit(1)
+
+          payload = json.dumps({
+              "model": "text-embedding-3-small",
+              "input": "PSI reservation chatbot isolated credential verification"
+          }).encode("utf-8")
+
+          request = urllib.request.Request(
+              "https://api.openai.com/v1/embeddings",
+              data=payload,
+              headers={
+                  "Authorization": f"Bearer {api_key}",
+                  "Content-Type": "application/json",
+              },
+              method="POST",
+          )
+
+          try:
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  status = response.status
+                  organization_header = response.headers.get("openai-organization")
+                  result = json.loads(response.read().decode("utf-8"))
+          except urllib.error.HTTPError as exc:
+              print(f"FAIL: OpenAI API returned HTTP {exc.code}. Response body omitted.")
+              sys.exit(1)
+          except Exception:
+              print("FAIL: OpenAI API request failed. Exception details omitted.")
+              sys.exit(1)
+
+          data = result.get("data") or []
+          embedding = data[0].get("embedding") if data else None
+          dimensions_ok = isinstance(embedding, list) and len(embedding) == 1536
+          if status != 200 or not dimensions_ok:
+              print("FAIL: Embedding response did not meet the expected status/dimension.")
+              sys.exit(1)
+
+          print("PASS: HTTP 200")
+          print("PASS: model=text-embedding-3-small")
+          print("PASS: embedding_dimensions=1536")
+          print(f"INFO: organization_header_present={bool(organization_header)}")
+          print("INFO: API key value, response body, and organization ID were not logged.")
+          PY
