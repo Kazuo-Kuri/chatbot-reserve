@@ -130,6 +130,9 @@ for row in values[1:]:
         )
 
 
+if not faq_list:
+    raise ValueError("FAQ source contains no usable rows; preserving existing data.")
+
 os.makedirs(
     "data",
     exist_ok=True,
@@ -217,143 +220,7 @@ if os.path.exists(
         )
 
 
-# ============================================================
-# ベクトルを再生成
-# ============================================================
+# Publish matching vectors and manifest using the shared builder.
+from rag_artifacts import main as rebuild_artifacts
 
-EMBED_MODEL = (
-    "text-embedding-3-small"
-)
-
-
-search_corpus = (
-    [
-        item["question"]
-        for item in faq_list
-    ]
-    + knowledge_contents
-)
-
-
-if metadata_note:
-    search_corpus.append(
-        metadata_note
-    )
-
-
-if not search_corpus:
-    raise ValueError(
-        "FAQまたはKnowledgeのデータがありません。"
-    )
-
-
-def get_embeddings_in_batches(
-    texts,
-    batch_size=100,
-):
-
-    vectors = []
-
-    for i in range(
-        0,
-        len(texts),
-        batch_size,
-    ):
-
-        batch = texts[
-            i:i + batch_size
-        ]
-
-
-        response = (
-            openai.embeddings.create(
-                model=EMBED_MODEL,
-                input=batch,
-            )
-        )
-
-
-        batch_vectors = [
-            np.array(
-                data.embedding,
-                dtype="float32",
-            )
-            for data
-            in response.data
-        ]
-
-
-        vectors.extend(
-            batch_vectors
-        )
-
-
-    return np.array(
-        vectors,
-        dtype="float32",
-    )
-
-
-print(
-    "🔄 ベクトルを"
-    "バッチで再生成しています..."
-)
-
-
-vector_data = (
-    get_embeddings_in_batches(
-        search_corpus
-    )
-)
-
-
-# ============================================================
-# FAISSインデックス生成
-#
-# Pylanceの型定義誤警告を回避
-# ============================================================
-
-faiss_api = cast(
-    Any,
-    faiss,
-)
-
-
-dimension = (
-    vector_data.shape[1]
-)
-
-
-index = (
-    faiss_api.IndexFlatL2(
-        dimension
-    )
-)
-
-
-index.add(
-    vector_data
-)
-
-
-# ============================================================
-# 保存
-# ============================================================
-
-np.save(
-    "data/vector_data.npy",
-    vector_data,
-)
-
-
-faiss_api.write_index(
-    index,
-    "data/index.faiss",
-)
-
-
-print(
-    "✅ ベクトルデータと"
-    "FAISSインデックスを"
-    "保存しました。"
-)
+rebuild_artifacts()

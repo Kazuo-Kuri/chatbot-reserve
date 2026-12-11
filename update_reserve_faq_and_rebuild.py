@@ -30,6 +30,9 @@ for row in values[1:]:
             entry["category"] = row[2].strip()
         faq_list.append(entry)
 
+if not faq_list:
+    raise ValueError("FAQ source contains no usable rows; preserving existing data.")
+
 os.makedirs("data", exist_ok=True)
 with open(OUTPUT_PATH, "w", encoding="utf-8") as f:
     json.dump(faq_list, f, ensure_ascii=False, indent=2)

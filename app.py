@@ -4,6 +4,9 @@ import json
 import time
 import base64
 import ipaddress
+
+from rag_artifacts import load_artifacts
+from rag_hybrid import answer_question, choose, retrieve
 import threading
 import traceback
 from datetime import datetime
@@ -101,7 +104,7 @@ limiter = Limiter(
 # OpenAI
 # ============================================================
 
-client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"), timeout=20.0, max_retries=0)
 
 
 # ============================================================
@@ -171,160 +174,19 @@ def get_embedding(text: str):
 # 通常用 FAQ
 # ============================================================
 
-with open("data/faq.json", encoding="utf-8") as f:
-    faq_items = json.load(f)
+from rag_corpus import load_corpora
 
-faq_questions = [
-    item["question"]
-    for item in faq_items
-]
-
-faq_answers = [
-    item["answer"]
-    for item in faq_items
-]
-
-
-# ============================================================
-# 通常用 Knowledge
-# ============================================================
-
-with open("data/knowledge.json", encoding="utf-8") as f:
-    knowledge_dict = json.load(f)
-
-knowledge_contents = [
-    f"{category}：{text}"
-    for category, texts in knowledge_dict.items()
-    for text in texts
-]
-
-
-# ============================================================
-# 通常用 Metadata
-# ============================================================
-
-metadata_note = ""
-metadata: dict[str, Any] = {}
-metadata_path = "data/metadata.json"
-
-if os.path.exists(metadata_path):
-    with open(metadata_path, encoding="utf-8") as f:
-        loaded_metadata = json.load(f)
-
-    if isinstance(loaded_metadata, dict):
-        metadata = loaded_metadata
-
-    metadata_note = (
-        f"{metadata.get('title', '')} "
-        f"(種類: {metadata.get('type', '')}, "
-        f"優先度: {metadata.get('priority', '')})"
-    )
-
-
-# 通常用生成スクリプトは末尾にメタ情報を1件追加する。
-index_metadata_note = ""
-
-if metadata_note:
-    index_metadata_note = (
-        f"【ファイル情報】"
-        f"{metadata.get('title', '')}"
-        f"（種類：{metadata.get('type', '')}、"
-        f"優先度：{metadata.get('priority', '')}）"
-    )
-
-search_corpus = (
-    faq_questions
-    + knowledge_contents
-    + [index_metadata_note]
-)
-
-source_flags = (
-    ["faq"] * len(faq_questions)
-    + ["knowledge"] * len(knowledge_contents)
-    + ["metadata"]
-)
-
-
-# ============================================================
-# 予約システム用 FAQ
-# ============================================================
-
-with open("data/reserve_faq.json", encoding="utf-8") as f:
-    reserve_faq_items = json.load(f)
-
-reserve_faq_items = [
-    item
-    for item in reserve_faq_items
-    if item.get("question") and item.get("answer")
-]
-
-reserve_faq_questions = [
-    item["question"]
-    for item in reserve_faq_items
-]
-
-reserve_faq_answers = [
-    item["answer"]
-    for item in reserve_faq_items
-]
-
-
-# ============================================================
-# 予約システム用 Knowledge
-# ============================================================
-
-with open("data/reserve_knowledge.json", encoding="utf-8") as f:
-    reserve_knowledge_dict = json.load(f)
-
-reserve_knowledge_contents = [
-    f"{category}：{text}"
-    for category, texts in reserve_knowledge_dict.items()
-    for text in texts
-]
-
-
-# ============================================================
-# 予約システム用 検索対象とフラグ
-# ============================================================
-
-reserve_search_corpus = [
-    f"{q} {a}"
-    for q, a in zip(
-        reserve_faq_questions,
-        reserve_faq_answers,
-    )
-] + reserve_knowledge_contents
-
-reserve_source_flags = (
-    ["faq"] * len(reserve_faq_questions)
-    + ["knowledge"] * len(reserve_knowledge_contents)
-)
-
-
-# ============================================================
-# 予約システム用 Metadata
-# ============================================================
-
-reserve_metadata_path = "data/reserve_metadata.json"
-
-if os.path.exists(reserve_metadata_path):
-    with open(reserve_metadata_path, encoding="utf-8") as f:
-        loaded_reserve_metadata = json.load(f)
-
-    reserve_metadata: dict[str, Any] = {}
-
-    if isinstance(loaded_reserve_metadata, dict):
-        reserve_metadata = loaded_reserve_metadata
-
-    reserve_search_corpus.append(
-        f"【ファイル情報】"
-        f"{reserve_metadata.get('title', '')}"
-        f"（種類：{reserve_metadata.get('type', '')}、"
-        f"優先度：{reserve_metadata.get('priority', '')}）"
-    )
-
-    reserve_source_flags.append("metadata")
-
+(faq_questions,
+ faq_answers,
+ knowledge_contents,
+ metadata_note,
+ search_corpus,
+ source_flags,
+ reserve_faq_questions,
+ reserve_faq_answers,
+ reserve_knowledge_contents,
+ reserve_search_corpus,
+ reserve_source_flags) = load_corpora()
 
 # ============================================================
 # FAISS
@@ -341,78 +203,10 @@ faiss_api = cast(Any, faiss)
 # 通常用 FAISS
 # ============================================================
 
-if os.path.exists(VECTOR_PATH) and os.path.exists(INDEX_PATH):
-    vector_data = np.load(VECTOR_PATH)
-    index = faiss_api.read_index(INDEX_PATH)
-
-else:
-    vector_data = np.array(
-        [
-            get_embedding(text)
-            for text in search_corpus
-        ],
-        dtype="float32",
-    )
-
-    index = faiss_api.IndexFlatL2(
-        vector_data.shape[1]
-    )
-
-    index.add(vector_data)
-
-    np.save(
-        VECTOR_PATH,
-        vector_data,
-    )
-
-    faiss_api.write_index(
-        index,
-        INDEX_PATH,
-    )
-
-
-# ============================================================
-# 予約システム用 FAISS
-# ============================================================
-
-if (
-    os.path.exists(RESERVE_VECTOR_PATH)
-    and os.path.exists(RESERVE_INDEX_PATH)
-):
-    reserve_vector_data = np.load(
-        RESERVE_VECTOR_PATH
-    )
-
-    reserve_index = faiss_api.read_index(
-        RESERVE_INDEX_PATH
-    )
-
-else:
-    reserve_vector_data = np.array(
-        [
-            get_embedding(text)
-            for text in reserve_search_corpus
-        ],
-        dtype="float32",
-    )
-
-    reserve_index = faiss_api.IndexFlatL2(
-        reserve_vector_data.shape[1]
-    )
-
-    reserve_index.add(
-        reserve_vector_data
-    )
-
-    np.save(
-        RESERVE_VECTOR_PATH,
-        reserve_vector_data,
-    )
-
-    faiss_api.write_index(
-        reserve_index,
-        RESERVE_INDEX_PATH,
-    )
+vector_data, index = load_artifacts(search_corpus, VECTOR_PATH, INDEX_PATH)
+reserve_vector_data, reserve_index = load_artifacts(
+    reserve_search_corpus, RESERVE_VECTOR_PATH, RESERVE_INDEX_PATH
+)
 
 
 # ============================================================
@@ -835,6 +629,18 @@ def rate_limit_exceeded(
 # Chat API
 # ============================================================
 
+def make_documents(prefix, questions, answers, knowledge):
+    documents = {
+        f"{prefix}{i}": {"kind": "faq", "text": f"Q: {question}\nA: {answer}"}
+        for i, (question, answer) in enumerate(zip(questions, answers))
+    }
+    documents.update({
+        f"{prefix}{i}": {"kind": "knowledge", "text": content}
+        for i, content in enumerate(knowledge, len(questions))
+    })
+    return documents
+
+
 @app.route(
     "/chat",
     methods=["POST"],
@@ -987,422 +793,44 @@ def chat():
                 )
             )
 
-        # ----------------------------------------------------
-        # Embedding
-        # ----------------------------------------------------
-
-        q_vector = get_embedding(
-            expanded_q
-        )
-
-        query_vector = np.array(
-            [q_vector],
-            dtype="float32",
-        )
-
-        # ----------------------------------------------------
-        # FAISS Search
-        #
-        # 通常チャット:
-        #   通常FAQ / Knowledgeのみ
-        #
-        # 予約チャット:
-        #   通常FAQ / Knowledge
-        #   + reserve FAQ / Knowledge
-        # ----------------------------------------------------
-
-        search_results = []
-
-        def add_search_results(
-            search_index,
-            search_flags,
-            search_faq_questions,
-            search_faq_answers,
-            search_knowledge_contents,
-            source_prefix="",
+        # Preserve the deterministic product/film matrix path.
+        film_match = pf_matcher.match(user_q, session_history)
+        if film_match.get("type") == "matrix_combinations" and any(
+            word in user_q for word in ("フィルム", "包材", "外装", "素材", "印刷色", "カラー")
         ):
-            search_index_api = cast(
-                Any,
-                search_index,
-            )
-
-            distances, indexes = (
-                search_index_api.search(
-                    query_vector,
-                    7,
-                )
-            )
-
-            for distance, idx in zip(
-                distances[0],
-                indexes[0],
-            ):
-                idx = int(idx)
-
-                if (
-                    idx < 0
-                    or idx >= len(
-                        search_flags
-                    )
-                ):
-                    continue
-
-                src = search_flags[
-                    idx
-                ]
-
-                if src == "faq":
-                    if idx >= len(
-                        search_faq_questions
-                    ):
-                        continue
-
-                    search_results.append(
-                        {
-                            "distance":
-                            float(distance),
-                            "type":
-                            f"{source_prefix}faq",
-                            "question":
-                            search_faq_questions[
-                                idx
-                            ],
-                            "answer":
-                            search_faq_answers[
-                                idx
-                            ],
-                        }
-                    )
-
-                elif src == "knowledge":
-                    ref_idx = (
-                        idx
-                        - len(
-                            search_faq_questions
-                        )
-                    )
-
-                    if (
-                        0 <= ref_idx
-                        < len(
-                            search_knowledge_contents
-                        )
-                    ):
-                        search_results.append(
-                            {
-                                "distance":
-                                float(distance),
-                                "type":
-                                (
-                                    f"{source_prefix}"
-                                    "knowledge"
-                                ),
-                                "content":
-                                search_knowledge_contents[
-                                    ref_idx
-                                ],
-                            }
-                        )
-
-        # ----------------------------------------------------
-        # 通常FAQ / Knowledge
-        #
-        # 通常・予約の両チャットで必ず検索
-        # ----------------------------------------------------
-
-        add_search_results(
-            index,
-            source_flags,
-            faq_questions,
-            faq_answers,
-            knowledge_contents,
-        )
-
-        # ----------------------------------------------------
-        # reserve FAQ / Knowledge
-        #
-        # 予約システム用チャットだけ追加検索
-        # ----------------------------------------------------
-
-        if use_reserve:
-            add_search_results(
-                reserve_index,
-                reserve_source_flags,
-                reserve_faq_questions,
-                reserve_faq_answers,
-                reserve_knowledge_contents,
-                "reserve_",
-            )
-
-        # ----------------------------------------------------
-        # 距離が近い順に統合
-        # ----------------------------------------------------
-
-        search_results.sort(
-            key=lambda item:
-            item["distance"]
-        )
-
-        faq_context = []
-        reference_context = []
-        used_sources = set()
-
-        for result in search_results:
-            result_type = result[
-                "type"
-            ]
-
-            if (
-                result_type
-                in [
-                    "faq",
-                    "reserve_faq",
-                ]
-            ):
-                # FAQは最大3件
-                if len(
-                    faq_context
-                ) >= 3:
-                    continue
-
-                faq_context.append(
-                    (
-                        f"Q: "
-                        f"{result['question']}"
-                        f"\nA: "
-                        f"{result['answer']}"
-                    )
-                )
-
-                used_sources.add(
-                    result_type
-                )
-
-            elif (
-                result_type
-                in [
-                    "knowledge",
-                    "reserve_knowledge",
-                ]
-            ):
-                # Knowledgeは最大2件
-                if len(
-                    reference_context
-                ) >= 2:
-                    continue
-
-                reference_context.append(
-                    (
-                        "【参考知識】"
-                        f"{result['content']}"
-                    )
-                )
-
-                used_sources.add(
-                    result_type
-                )
-
-        # ----------------------------------------------------
-        # Film Matcher: 通常チャット／予約チャット共通
-        # 登録済みの製品×外装素材×印刷色は決定的に回答する。
-        # ----------------------------------------------------
-
-        film_match_data = pf_matcher.match(user_q, session_history)
-        film_info_text = pf_matcher.format_match_info(film_match_data)
-
-        if film_match_data.get("type") == "matrix_combinations":
-            # 製品・素材・印刷色の問い合わせはAIによる推測を避け、
-            # 対応表の情報をそのまま返す。
-            if film_match_data.get("matched"):
-                answer = film_info_text
-            else:
-                answer = pf_matcher.format_match_info(
-                    film_match_data, fallback=True
-                )
-
+            answer = pf_matcher.format_match_info(film_match, fallback=not film_match.get("matched"))
             add_to_session_history(session_id, "assistant", answer)
             log_chat_history(user_q, answer, "product_film_matrix", False)
-            return jsonify({
-                "response": answer,
-                "original_question": user_q,
-                "expanded_question": expanded_q,
-            })
+            return jsonify({"response": answer, "original_question": user_q, "expanded_question": expanded_q})
 
-        if film_info_text:
-            reference_context.insert(0, film_info_text)
+        groups = [("n", index)]
+        documents = make_documents("n", faq_questions, faq_answers, knowledge_contents)
+        if use_reserve:
+            groups.append(("r", reserve_index))
+            documents.update(make_documents(
+                "r", reserve_faq_questions, reserve_faq_answers, reserve_knowledge_contents
+            ))
 
-        # ----------------------------------------------------
-        # Metadata
-        # ----------------------------------------------------
-
-        if metadata_note:
-            reference_context.append(
-                (
-                    "【参考ファイル情報】"
-                    f"{metadata_note}"
-                )
-            )
-
-        # ----------------------------------------------------
-        # No Context
-        # ----------------------------------------------------
-
-        if (
-            not faq_context
-            and not reference_context
-            and not film_info_text.strip()
-        ):
-            answer = (
-                "当社はコーヒー製品の"
-                "委託加工を専門とする会社です。"
-                "恐れ入りますが、"
-                "ご質問内容が当社業務と"
-                "直接関連のある内容かどうかを"
-                "ご確認のうえ、"
-                "改めてお尋ねいただけますと"
-                "幸いです。\n\n"
-                "ご不明な点がございましたら、"
-                "当社の【お問い合わせフォーム】"
-                "よりご連絡ください。"
-            )
-
-            add_to_session_history(
-                session_id,
-                "assistant",
-                answer,
-            )
-
-            return jsonify(
-                {
-                    "response":
-                    answer,
-                    "original_question":
-                    user_q,
-                    "expanded_question":
-                    expanded_q,
-                }
-            )
-
-        # ----------------------------------------------------
-        # Prompt Context
-        # ----------------------------------------------------
-
-        faq_part = (
-            "\n\n".join(
-                faq_context[:3]
-            )
-            if faq_context
-            else
-            "該当するFAQは見つかりませんでした。"
+        try:
+            candidates = retrieve(client, user_q, expanded_q, groups, documents)
+        except Exception:
+            # Full FAQ fallback still works when only the embedding endpoint fails.
+            candidates = {}
+            print("[ERROR retrieving RAG evidence]")
+        selected, sufficient = choose(client, user_q, expanded_q, candidates) if candidates else ({}, False)
+        answer, status, evidence = answer_question(
+            client, base_prompt, user_q, selected, sufficient, documents, candidates
         )
-
-        ref_texts = [
-            text
-            for text in reference_context
-            if (
-                "製品フィルム・カラー情報"
-                in text
-            )
-        ]
-
-        other_refs = [
-            text
-            for text in reference_context
-            if (
-                "製品フィルム・カラー情報"
-                not in text
-            )
-        ][:2]
-
-        ref_part = "\n".join(
-            ref_texts
-            + other_refs
-        )
-
-        mode = infer_response_mode(
-            user_q
-        )
-
-        prompt = f"""以下は当社のFAQおよび参考情報です。これらを参考に、ユーザーの質問に製造元の立場でご回答ください。
-
-【FAQ】
-{faq_part}
-
-【参考情報】
-{ref_part}
-
-ユーザーの質問: {user_q}
-回答："""
-
-        # ----------------------------------------------------
-        # System Prompt
-        # ----------------------------------------------------
-
-        system_prompt = base_prompt
-
-        if mode == "short":
-            system_prompt += (
-                "\n\n"
-                "可能な限り簡潔かつ"
-                "要点のみで回答してください。"
-            )
-
-        elif mode == "long":
-            system_prompt += (
-                "\n\n"
-                "詳細な説明や具体例を含めて"
-                "丁寧に回答してください。"
-            )
-
-        # ----------------------------------------------------
-        # GPT
-        # ----------------------------------------------------
-
-        completion = (
-            client.chat.completions.create(
-                model="gpt-5.6-sol",
-                messages=[
-                    {
-                        "role":
-                        "system",
-                        "content":
-                        system_prompt,
-                    },
-                    {
-                        "role":
-                        "user",
-                        "content":
-                        prompt,
-                    },
-                ],
-            )
-        )
-
-        answer = (
-            completion
-            .choices[0]
-            .message
-            .content
-            or ""
-        ).strip()
-
-        if not answer:
-            answer = (
-                "回答を生成できませんでした。"
-                "お手数ですが、"
-                "時間をおいて再度"
-                "お試しください。"
-            )
+        used_sources = {
+            ("reserve_" if key.startswith("r") else "") + doc["kind"]
+            for key, doc in evidence.items()
+        }
 
         # ----------------------------------------------------
         # 未回答ログ
         # ----------------------------------------------------
 
-        if (
-            "申し訳" in answer
-            or "恐れ入りますが" in answer
-            or "エラー" in answer
-        ):
+        if status == "insufficient":
             try:
                 insert_log_row(
                     UNANSWERED_SHEET,
@@ -1449,14 +877,7 @@ def chat():
                 else "normal"
             )
 
-        is_unanswered = any(
-            phrase in answer
-            for phrase in [
-                "申し訳",
-                "恐れ入りますが",
-                "エラー",
-            ]
-        )
+        is_unanswered = status == "insufficient"
 
         log_chat_history(
             user_q,

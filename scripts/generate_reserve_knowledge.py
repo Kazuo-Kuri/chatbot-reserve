@@ -89,7 +89,13 @@ def main():
         spreadsheet_id.strip(),
         knowledge_sheet,
     )
-    knowledge = {row["title"]: [row["content"]] for row in records}
+    knowledge = {
+        row["title"]: [row["content"]] for row in records
+        if isinstance(row.get("title"), str) and row["title"].strip()
+        and isinstance(row.get("content"), str) and row["content"].strip()
+    }
+    if not knowledge:
+        raise ValueError("Knowledge source contains no usable rows; preserving existing data.")
 
     output_directory = os.path.dirname(output_path)
     if output_directory:

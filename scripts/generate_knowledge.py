@@ -23,7 +23,13 @@ sheet = spreadsheet.worksheet(KNOWLEDGE_SHEET)
 
 # データ取得
 records = sheet.get_all_records()
-knowledge = {row['title']: [row['content']] for row in records}
+knowledge = {
+    row["title"]: [row["content"]] for row in records
+    if isinstance(row.get("title"), str) and row["title"].strip()
+    and isinstance(row.get("content"), str) and row["content"].strip()
+}
+if not knowledge:
+    raise ValueError("Knowledge source contains no usable rows; preserving existing data.")
 
 # 保存先固定（共通用）
 os.makedirs("data", exist_ok=True)

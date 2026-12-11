@@ -11,9 +11,11 @@ permissions:
 concurrency:
   group: chatbot-data-update
   cancel-in-progress: false
+  queue: max
 
 jobs:
   rebuild:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-22.04
     timeout-minutes: 30
 
@@ -33,7 +35,6 @@ jobs:
       - name: 🔧 必要なパッケージをインストール
         run: |
           pip install -r requirements.txt
-          pip install faiss-cpu python-dotenv
 
       - name: 🔐 credentials.json を書き出し
         run: echo '${{ secrets.GOOGLE_CREDENTIALS_JSON }}' > credentials.json
@@ -57,13 +58,13 @@ jobs:
 
             python update_faq_and_rebuild.py
 
-            if git diff --quiet -- data/faq.json data/vector_data.npy data/index.faiss; then
+            if git diff --quiet -- data/faq.json data/vector_data.npy data/index.faiss data/index.faiss.manifest.json; then
               echo "No changes to commit."
               echo "changed=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
 
-            git add data/faq.json data/vector_data.npy data/index.faiss
+            git add data/faq.json data/vector_data.npy data/index.faiss data/index.faiss.manifest.json
             git commit -m "🔄 Daily auto-update FAQ and FAISS index"
 
             if git push origin HEAD:main; then
