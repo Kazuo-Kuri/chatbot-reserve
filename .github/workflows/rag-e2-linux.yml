@@ -1,0 +1,35 @@
+name: E2 isolated Linux verification
+on:
+  push:
+    branches: [codex/rag-e2-linux]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    env:
+      OPENAI_API_KEY: isolated-test
+      GOOGLE_CREDENTIALS: e30=
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.10.12'
+      - run: pip install -r requirements.txt
+      - run: pip freeze
+      - run: python -m unittest discover -b
+      - name: Gunicorn smoke test
+        run: |
+          cat > /tmp/gunicorn-e2.py <<'PY'
+          from unittest.mock import patch
+          patch("google.oauth2.service_account.Credentials.from_service_account_info").start()
+          patch("googleapiclient.discovery.build").start()
+          PY
+          gunicorn -c /tmp/gunicorn-e2.py --bind 127.0.0.1:8150 app:app & pid=$!
+          trap 'kill "$pid"' EXIT
+          curl --retry 15 --retry-connrefused --retry-delay 1 --fail --silent --output /dev/null --write-out '%{http_code}\n' http://127.0.0.1:8150/
+          ps -o pid,ppid,rss,args --pid "$pid" --ppid "$pid"

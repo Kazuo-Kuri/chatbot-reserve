@@ -17,11 +17,14 @@ from rag_artifacts import load_artifacts
 from rag_hybrid import answer_question, choose, retrieve
 
 
+from rag_knowledge import answer_from_knowledge
+
+
 def load_app_logic():
     source = Path('app.py').read_text(encoding='utf-8')
     env = dict(os=os, json=json, np=np, faiss=faiss, time=time, traceback=traceback,
                client=Mock(), load_artifacts=load_artifacts, Any=Any, cast=cast,
-               answer_question=answer_question, choose=choose, retrieve=retrieve, session_histories={}, HISTORY_TTL=1800,
+               answer_from_knowledge=answer_from_knowledge, answer_question=answer_question, choose=choose, retrieve=retrieve, session_histories={}, HISTORY_TTL=1800,
                VECTOR_PATH='data/vector_data.npy', INDEX_PATH='data/index.faiss',
                RESERVE_VECTOR_PATH='data/reserve_vector_data.npy',
                RESERVE_INDEX_PATH='data/reserve_index.faiss',
@@ -59,12 +62,21 @@ class RagTests(unittest.TestCase):
         e['index'] = Mock()
         e['reserve_index'] = Mock()
         for idx in (e['index'], e['reserve_index']):
+            idx.ntotal = 7
             idx.search.return_value = (np.zeros((1, 7)), np.array([ids]))
         prefix = "r" if reserve else "n"
         e['client'].embeddings.create.return_value = SimpleNamespace(data=[
             SimpleNamespace(index=i, embedding=[0.0]*1536) for i in range(2)])
         def completion(**kwargs):
-            docs = json.loads(kwargs["messages"][1]["content"])["documents"]
+            request = json.loads(kwargs["messages"][1]["content"])
+            if "knowledge" in request:
+                payload = {"knowledge_ids": [k for k in (prefix+str(nfaq),) if k in request["knowledge"]],
+                           "faq_ids": [k for k in (prefix+"0",) if k in request["faq"]],
+                           "sufficient": indices is None}
+                return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))])
+            if "references" in request:
+                return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"valid": true}'))])
+            docs = request["documents"]
             selected = [k for k in (prefix+"0", prefix+str(nfaq)) if k in docs]
             payload = ({"ids": selected, "sufficient": bool(selected)}
                        if kwargs["model"] == "gpt-5.6-luna" else
@@ -85,14 +97,15 @@ class RagTests(unittest.TestCase):
         else:
             e["reserve_index"].search.assert_not_called()
         e['expand_reserve_query' if reserve else 'expand_query'].assert_called_once_with(question, [])
-        call = e['client'].chat.completions.create.call_args.kwargs
+        call = next(call.kwargs for call in reversed(e['client'].chat.completions.create.call_args_list)
+                    if call.kwargs["model"] == "gpt-5.6-sol")
         self.assertEqual(call['model'], 'gpt-5.6-sol')
         payload = json.loads(call['messages'][1]['content'])
         prefix = 'reserve_' if reserve else ''
         texts = [doc["text"] for doc in payload["documents"].values()]
         self.assertIn('Q: '+e[prefix+'faq_questions'][0]+'\nA: '+e[prefix+'faq_answers'][0], texts)
         self.assertIn(e[prefix+'knowledge_contents'][0], texts)
-        self.assertEqual(payload["question"], question)
+        self.assertEqual(payload["user_turns"]["current"] if reserve else payload["question"], question)
         e['pf_matcher'].match.assert_called_once_with(question, [])
         e['log_chat_history'].assert_called_once()
 
@@ -108,7 +121,7 @@ class RagTests(unittest.TestCase):
     def test_negative_indices(self):
         self.request('予約について', True, [-1]*7)
         for call in self.e['client'].chat.completions.create.call_args_list:
-            docs = json.loads(call.kwargs["messages"][1]["content"])["documents"]
+            docs = json.loads(call.kwargs["messages"][1]["content"]).get("documents", {})
             self.assertNotIn("n-1", docs)
             self.assertNotIn("r-1", docs)
 
@@ -189,7 +202,9 @@ class RagTests(unittest.TestCase):
             for row in e["client"].embeddings.create.return_value.data:
                 row.embedding = vector
             e['chat']()
-            prompt = json.loads(e['client'].chat.completions.create.call_args.kwargs['messages'][1]['content'])
+            answer_call = next(call.kwargs for call in reversed(e['client'].chat.completions.create.call_args_list)
+                               if call.kwargs["model"] == "gpt-5.6-sol")
+            prompt = json.loads(answer_call["messages"][1]["content"])
             self.assertIn(e[prefix+'knowledge_contents'][0], [x["text"] for x in prompt["documents"].values()])
 
     def test_faiss_small_and_empty(self):

@@ -7,6 +7,7 @@ import ipaddress
 
 from rag_artifacts import load_artifacts
 from rag_hybrid import answer_question, choose, retrieve
+from rag_knowledge import answer_from_knowledge
 import threading
 import traceback
 from datetime import datetime
@@ -795,7 +796,7 @@ def chat():
 
         # Preserve the deterministic product/film matrix path.
         film_match = pf_matcher.match(user_q, session_history)
-        if film_match.get("type") == "matrix_combinations" and any(
+        if not use_reserve and film_match.get("type") == "matrix_combinations" and any(
             word in user_q for word in ("フィルム", "包材", "外装", "素材", "印刷色", "カラー")
         ):
             answer = pf_matcher.format_match_info(film_match, fallback=not film_match.get("matched"))
@@ -811,16 +812,21 @@ def chat():
                 "r", reserve_faq_questions, reserve_faq_answers, reserve_knowledge_contents
             ))
 
-        try:
-            candidates = retrieve(client, user_q, expanded_q, groups, documents)
-        except Exception:
-            # Full FAQ fallback still works when only the embedding endpoint fails.
-            candidates = {}
-            print("[ERROR retrieving RAG evidence]")
-        selected, sufficient = choose(client, user_q, expanded_q, candidates) if candidates else ({}, False)
-        answer, status, evidence = answer_question(
-            client, base_prompt, user_q, selected, sufficient, documents, candidates
-        )
+        if use_reserve:
+            answer, status, evidence = answer_from_knowledge(
+                client, user_q, expanded_q, session_history, groups, documents
+            )
+        else:
+            try:
+                candidates = retrieve(client, user_q, expanded_q, groups, documents)
+            except Exception:
+                # Full FAQ fallback still works when only the embedding endpoint fails.
+                candidates = {}
+                print("[ERROR retrieving RAG evidence]")
+            selected, sufficient = choose(client, user_q, expanded_q, candidates) if candidates else ({}, False)
+            answer, status, evidence = answer_question(
+                client, base_prompt, user_q, selected, sufficient, documents, candidates
+            )
         used_sources = {
             ("reserve_" if key.startswith("r") else "") + doc["kind"]
             for key, doc in evidence.items()
