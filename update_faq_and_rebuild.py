@@ -130,6 +130,9 @@ for row in values[1:]:
         )
 
 
+if not faq_list:
+    raise ValueError("FAQ source contains no usable rows; preserving existing data.")
+
 os.makedirs(
     "data",
     exist_ok=True,
