@@ -22,12 +22,66 @@ jobs:
       - run: pip install -r requirements.txt
       - run: pip freeze
       - run: python -m unittest discover -b
+      - name: Verify index rebuild and failure in temporary directory
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from types import SimpleNamespace
+          from tempfile import TemporaryDirectory
+          from rag_artifacts import build, load_artifacts
+          from rag_corpus import load_corpora
+
+          class Embeddings:
+              def create(self, model, input):
+                  return SimpleNamespace(data=[
+                      SimpleNamespace(index=i, embedding=[float(i)] * 1536)
+                      for i, _ in enumerate(input)
+                  ])
+
+          corpora = load_corpora()
+          with TemporaryDirectory() as tmp:
+              for corpus, name in ((corpora[4], 'normal'), (corpora[9], 'reserve')):
+                  vectors, index = str(Path(tmp) / (name + '.npy')), str(Path(tmp) / (name + '.faiss'))
+                  build(SimpleNamespace(embeddings=Embeddings()), corpus, vectors, index)
+                  load_artifacts(corpus, vectors, index)
+                  for incompatible in ([], corpus[:-1]):
+                      try:
+                          load_artifacts(incompatible, vectors, index)
+                      except ValueError:
+                          pass
+                      else:
+                          raise AssertionError('Accepted mismatched corpus')
+                  try:
+                      build(SimpleNamespace(embeddings=Embeddings()), [], vectors, index)
+                  except ValueError:
+                      load_artifacts(corpus, vectors, index)
+                  else:
+                      raise AssertionError('Accepted empty corpus')
+          PY
       - name: Gunicorn smoke test
         run: |
           cat > /tmp/gunicorn-e2.py <<'PY'
           from unittest.mock import patch
           patch("google.oauth2.service_account.Credentials.from_service_account_info").start()
           patch("googleapiclient.discovery.build").start()
+          from rag_knowledge_e2 import answer_e2
+          with patch('app.answer_from_knowledge', side_effect=answer_e2), \
+               patch('app.expand_reserve_query', side_effect=lambda q, h: q), \
+               patch('app.log_chat_history'), \
+               patch('rag_knowledge_e2.retrieve', return_value={}), \
+               patch('rag_knowledge_e2.ask', side_effect=[
+                   {"status": "outside", "conflict": False}, {"outside": True}
+               ]):
+              from app import app, RESERVE_CHAT_ORIGIN
+              response = app.test_client().post(
+                  '/chat', json={'question': '天気は？', 'session_id': 'linux-e2'},
+                  headers={'Origin': RESERVE_CHAT_ORIGIN}
+              )
+              assert response.status_code == 200, response.status_code
+              assert set(response.json) == {'response', 'original_question', 'expanded_question'}
+              assert 'PSI' in response.json['response']
+          import resource
+          print('Mock E2 response process peak RSS KiB:', resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
           PY
           gunicorn -c /tmp/gunicorn-e2.py --bind 127.0.0.1:8150 app:app & pid=$!
           trap 'kill "$pid"' EXIT
