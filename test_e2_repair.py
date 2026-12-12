@@ -56,3 +56,27 @@ class RepairTests(TestCase):
         self.assertIn("枠が空いている場合", result[0])
         self.assertEqual(calls[2].args[3]["repair"]["reason"], "空き枠の条件が抜けた")
         self.assertEqual(len(calls), 4)
+
+    def test_kanji_counter_matches_arabic_evidence(self):
+        from rag_knowledge import numbers
+
+        self.assertEqual(numbers("一杯、十二桁、千五百個、二万三千円、三点五kg"),
+                         numbers("1杯、12桁、1500個、23000円、3.5kg"))
+        self.assertEqual(numbers("一括表示、一般、十分に、一定、一部、一日中"), set())
+
+    def test_unsupported_kanji_quantity_requires_repair(self):
+        result, calls = self.exercise(self.result("一杯あたり13～15gです。"),
+                                      self.result("充填重量は13～15gです。"), {"valid": True})
+        self.assertEqual(result[0], "充填重量は13～15gです。")
+        self.assertEqual(calls[1].args[3]["repair"]["unsupported_values"], ["1"])
+
+    def test_partial_answer_requires_independent_review(self):
+        draft = self.result("方式にかかわらず専用レイヤーを使います。")
+        partial = self.result("充填重量は13～15gです。方式を教えてください。")
+        for accepted in (True, False):
+            with self.subTest(accepted=accepted):
+                result, calls = self.exercise(draft, {"valid": False, "reason": "方式による条件を一般化"},
+                                              partial, {"valid": accepted})
+                self.assertEqual(result[0], partial["answer"] if accepted else INSUFFICIENT)
+                self.assertEqual(calls[2].args[3]["repair"]["reason"], "方式による条件を一般化")
+                self.assertEqual(len(calls), 4)

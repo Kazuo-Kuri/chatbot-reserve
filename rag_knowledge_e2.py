@@ -9,7 +9,7 @@ from rag_knowledge import (
     ask, retrieve, verified_answer,
 )
 
-ANSWER_PROMPT = '\nJSON {status,answer,evidence_ids,conflict,calculations} を返す。\nstatus は answered（直接回答）、inferred（推論）、ambiguous（条件不足）、insufficient（情報不足・個別対応）、\noutside（対応範囲外）。Knowledgeを引用し、FAQは適用条件が同じ場合の補助だけに使う。\n対象候補を条件別に案内できる場合は聞き返さない。ambiguous は不足条件を尋ねるだけにする。\n関連する矛盾が解消できなければ conflict=true。根拠のない保証や余計な合計値を出さない。\n数値の出典は引用したKnowledgeまたはユーザー発言。単位・式・適用条件が明確な場合のみ計算する。\n申告された期間・数量が資料の許容範囲に収まるかの判定も推論として答えられる。\n数量が漢数字で書かれている場合は必要がなければ元の表記を維持する。\n計算する場合は必ず status="inferred"。answer の例は「必要量は{計算:A}kgです。」。\nこの例では実際の計算結果の数値を answer のどこにも書かない。コードが {計算:A} を置換する。\n式自体の表示には出典にある入力値を使えるが、等号の右辺は必ずプレースホルダーだけにする。\ncalculations に\n{"A":{"unit":"結果の単位","expression":{"op":"multiply","args":[{"source":"資料ID","value":"資料の数値"},\n{"source":"current","value":"質問にある数値"}]}}} の形式で対応する式を示す。\n演算は add, subtract, multiply, divide, ceil。入力の出典には資料IDまたは user_turns のキーを使う。\n計算と関係ない回答では calculations={}。g→kgの換算は g_per_kg の1000で除算する。\n単位は回答本文の計算結果の直後にも示す。'
+ANSWER_PROMPT = '\nJSON {status,answer,evidence_ids,conflict,calculations} を返す。\nstatus は answered（直接回答）、inferred（推論）、ambiguous（条件不足）、insufficient（情報不足・個別対応）、\noutside（対応範囲外）。Knowledgeを引用し、FAQは適用条件が同じ場合の補助だけに使う。\n対象候補を条件別に案内できる場合は聞き返さない。ambiguous は不足条件を尋ねるだけにする。\n関連する矛盾が解消できなければ conflict=true。根拠のない保証や余計な合計値を出さない。\n数値の出典は引用したKnowledgeまたはユーザー発言。単位・式・適用条件が明確な場合のみ計算する。\n申告された期間・数量が資料の許容範囲に収まるかの判定も推論として答えられる。\n計算する場合は必ず status="inferred"。answer の例は「必要量は{計算:A}kgです。」。\nこの例では実際の計算結果の数値を answer のどこにも書かない。コードが {計算:A} を置換する。\n式自体の表示には出典にある入力値を使えるが、等号の右辺は必ずプレースホルダーだけにする。\ncalculations に\n{"A":{"unit":"結果の単位","expression":{"op":"multiply","args":[{"source":"資料ID","value":"資料の数値"},\n{"source":"current","value":"質問にある数値"}]}}} の形式で対応する式を示す。\n演算は add, subtract, multiply, divide, ceil。入力の出典には資料IDまたは user_turns のキーを使う。\n計算と関係ない回答では calculations={}。g→kgの換算は g_per_kg の1000で除算する。\n単位は回答本文の計算結果の直後にも示す。'
 
 
 def normalize_operands(node):
@@ -109,7 +109,7 @@ JAN・QRそれぞれの可否、表面と裏面一括表示の違い、読み取
 混合質問で片方しか確定できない場合は確認できた側を答え、確認できない範囲を明記する。色の登録からコードの可否を推論しない。
 十分な資料で回答できる部分を先に答え、未確定部分だけ具体的な確認質問や個別窓口へ。既知部分を含む回答は answered とし資料を引用する。
 資料IDは evidence_ids のみに記載する。数値は該当する主張・単位・条件まで根拠資料に一致させ、必要なKnowledgeを引用する。FAQだけにある数値は出力しない。
-repair がある場合、前回答の不合格理由を確認し、根拠がある部分を保つ。不適切な主張は正しい出典で修正するか、その主張全体を省く。
+repair がある場合、不合格理由を起点に、質問に役立つ最小限の根拠付き回答へ組み直す。問題のある主張を修正するか、適用条件ごと省く。共通の案内だけ残せるなら、その範囲を明示し、必要な条件だけ確認する。
 条件・例外・範囲の一部だけを削除しない。残る情報で回答できない場合は具体的に聞き返すか個別窓口を案内する。
 判断や操作が条件で変わる場合、各条件と結論を対で記述する。条件が確定していれば当てはまる枝だけ、未確定なら必要な枝を示すか具体的に聞き返す。
 挨拶・謝意・解決報告だけには status=acknowledgement、evidence_ids=[]、calculations={}、conflict=false で短く応じる。
@@ -171,7 +171,7 @@ JSON {valid,reason,condition_omission} を返す。
 matrix があれば、記述した製品・包材・単色印刷色の組合せを登録行と照合する。
 複合質問は、色とコード、JANとQR、表面と裏面の条件を独立に検証し、コードについてKnowledgeの引用があるか確認する。
 共通項のまとめを全製品共通と誤読させる表現や、色の登録から材質・コード印刷を推測する回答を棄却。
-操作手順・結論を変える適用条件が欠け、無条件に読める場合は棄却。明示済みの条件に合わない枝は不要。
+操作手順・結論を変える適用条件が欠け、無条件に読める場合は棄却。明示済みの条件に合わない枝は不要。手続きで困っている質問では、直接操作できない旨だけで終わっていないか確認する。資料にある次の操作を案内するか、その選択に必要な条件を具体的に確認する。誤った手順の一般化と、正しいが次の操作を案内していない説明不足は reason で区別する。
 acknowledgement は挨拶・謝意・解決報告だけへの返信で、業務上の主張や約束がない場合だけ許可。
 一部資料不足でも、根拠のある部分を説明し、未確定部分を分離した回答は許可する。
 表現上の違いや、質問に必要のない情報を省いたことだけで棄却しない。""",
@@ -181,7 +181,8 @@ acknowledgement は挨拶・謝意・解決報告だけへの返信で、業務�
             reason = review.get("reason") or (
                 "Missing applicable condition" if review.get("condition_omission") is True else "Answer not accepted"
             )
-            record("review", valid=accepted, reason=review.get("reason"))
+            record("review", valid=accepted, reason=review.get("reason"),
+                   condition_omission=review.get("condition_omission"))
             if accepted:
                 return finish(answer, status, cited)
             repair = {"reason": reason, "answer": answer, "refs": list(cited)}

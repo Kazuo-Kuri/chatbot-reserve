@@ -17,6 +17,21 @@ CONTEXT_RULES = (
     "PSIの業務の実行依頼は対応範囲内。実行せず、利用者自身ができる手順か窓口を案内する。"
 )
 NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+)?")
+KANJI_DIGITS = {char: value for value, char in enumerate("〇一二三四五六七八九")}
+KANJI_DIGITS["零"] = 0
+KANJI_PLACES = {"千": 1000, "百": 100, "十": 10}
+KANJI_DIGIT = "[一二三四五六七八九]"
+KANJI_GROUP = rf"(?:{KANJI_DIGIT}?千)?(?:{KANJI_DIGIT}?百)?(?:{KANJI_DIGIT}?十)?{KANJI_DIGIT}?"
+KANJI_WHOLE = rf"(?:{KANJI_GROUP}万)?{KANJI_GROUP}"
+# Limit extraction to explicit quantity, measurement, price and time expressions.
+# A following Japanese letter alone is not evidence of a counter (e.g. 一括).
+KANJI_QUANTITY = re.compile(
+    rf"(?<![0-9〇零一二三四五六七八九十百千万億兆点])"
+    rf"(?!十分に)(?=[〇零一二三四五六七八九十百千])({KANJI_WHOLE}|[〇零])(?:点([〇零一二三四五六七八九]+))?"
+    r"(?=\s*(?:kg|mg|g|mm|cm|ml|mL|m|L|%|％)(?![A-Za-z])|"
+    r"\s*(?:営業日|時間|週間|か月|ヶ月|[杯個枚袋本箱点品桁円秒分日週月年回])"
+    r"(?=$|[\s、。！？!?,.~〜～・／/）)」』]|あたり|[をがはにでともへよりのずかご分以前後目未当]))"
+)
 PLACEHOLDER = re.compile(r"\{計算:([A-Z])\}")
 UNIT_CONVERSION = {"g_per_kg": {Decimal("1000")}}
 
@@ -24,7 +39,26 @@ UNIT_CONVERSION = {"g_per_kg": {Decimal("1000")}}
 def numbers(text):
     text = unicodedata.normalize("NFKC", text)
     text = re.sub(r"(?<=[0-9]),(?=[0-9]{3}(?![0-9]))", "", text)
-    return {Decimal(value) for value in NUMBER.findall(text)}
+    values = {Decimal(value) for value in NUMBER.findall(text)}
+    for match in KANJI_QUANTITY.finditer(text):
+        whole, fraction = match.groups()
+        if not whole or whole.startswith("万"):
+            continue
+        total = group = digit = 0
+        for char in whole:
+            if char in KANJI_DIGITS:
+                digit = KANJI_DIGITS[char]
+            elif char == "万":
+                total = (group + digit) * 10000
+                group = digit = 0
+            else:
+                group += (digit or 1) * KANJI_PLACES[char]
+                digit = 0
+        value = str(total + group + digit)
+        if fraction:
+            value += "." + "".join(str(KANJI_DIGITS[char]) for char in fraction)
+        values.add(Decimal(value))
+    return values
 
 
 def evaluate(node, sources, depth=0):

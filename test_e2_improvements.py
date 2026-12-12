@@ -53,7 +53,7 @@ class E2ResponseTests(TestCase):
         outcome,events,_=self.evaluate(dict(status="answered",answer="先に手続きしてください。",
             conflict=False,evidence_ids=["k"]),{"valid":False,"reason":"適用条件が抜けています"})
         self.assertEqual(outcome[0],INSUFFICIENT)
-        self.assertIn(("review",{"valid":False,"reason":"適用条件が抜けています"}),events)
+        self.assertIn(("review",{"valid":False,"reason":"適用条件が抜けています","condition_omission":None}),events)
         self.assertIn(("fallback",{"used":True,"reason":"no_verified_answer"}),events)
 
     def test_grounded_partial_answer_is_preserved(self):
