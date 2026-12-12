@@ -48,7 +48,7 @@ class ReserveMatrixTests(TestCase):
                       evidence_ids=["matrix"])
         ask.side_effect = [result, {"valid":True}, result, {"valid":False}]
         self.assertEqual(answer_e2(None,"質問","質問",[],[],{},matrix=evidence)[0], "対応していません。")
-        self.assertIn("対応する組み合わせはありません", answer_e2(None,"質問","質問",[],[],{},matrix=evidence)[0])
+        self.assertIn("一致する組み合わせはありません", answer_e2(None,"質問","質問",[],[],{},matrix=evidence)[0])
         retrieval.assert_not_called()
 
     @patch("rag_knowledge_e2.ask")

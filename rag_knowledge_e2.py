@@ -44,13 +44,13 @@ def render_matrix(matrix):
         key = tuple((tuple(names), colors) for colors, names in groups.items())
         grouped.setdefault(key, []).append(product)
     if not grouped:
-        return f"{scope}では、登録表上、対応する組み合わせはありません。"
-    lines = [f"{scope}で選べる外装・単色印刷の組み合わせです。"]
+        return f"検索条件：{scope}\n登録表に一致する組み合わせはありません。"
+    lines = [f"検索条件：{scope}", "登録表に一致した外装・単色印刷の組み合わせです。"]
     for groups, products in grouped.items():
         lines.append("・" + "／".join(products))
         for films, colors in groups:
             detail = "、".join(films)
-            if not filters["colors"]:
+            if colors:
                 detail += "（" + "・".join(colors) + "）"
             lines.append("  - " + detail)
     if empty:
@@ -58,7 +58,18 @@ def render_matrix(matrix):
     return "\n".join(lines)
 
 
-def answer_e2(client, question, rewritten, history, groups, documents, depth=15, *, matrix=None):
+def answer_e2(client, question, rewritten, history, groups, documents, depth=15, *, matrix=None, diagnose=None):
+    def record(event, **fields):
+        if diagnose is not None:
+            diagnose(event, fields)
+
+    def finish(answer, status, cited):
+        record("final", answer=answer, status=status, refs=list(cited))
+        return answer, status, cited
+
+    record("input", question=question, rewrite=rewritten,
+           history=[turn["content"] for turn in history if turn.get("role") == "user"],
+           route=matrix["scope"] if matrix else "knowledge")
     all_knowledge = {key: doc for key, doc in documents.items() if doc["kind"] == "knowledge"}
     users = {"current": question}
     users.update({f"history{i}": turn["content"] for i, turn in enumerate(history)
@@ -69,26 +80,34 @@ def answer_e2(client, question, rewritten, history, groups, documents, depth=15,
         matrix_docs["matrix"] = {"kind": "knowledge", "text": json.dumps(matrix, ensure_ascii=False)}
     try:
         candidates = {} if matrix and matrix["scope"] == "matrix" else retrieve(client, question, rewritten, groups, documents, independent_depth=depth)
-    except Exception:
+    except Exception as exc:
+        record("retrieval_error", error=type(exc).__name__)
         candidates = {}
+    record("retrieval", ranked_ids=list(candidates))
     primary = {key: doc for key, doc in candidates.items() if doc["kind"] == "knowledge"}
     faq = {key: doc for key, doc in candidates.items() if doc["kind"] == "faq"}
     corpora = ({},) if matrix and matrix["scope"] == "matrix" else (primary or all_knowledge, all_knowledge)
     for knowledge in corpora:
         evidence = {**knowledge, **faq, **matrix_docs}
+        record("generation_sources", ids=list(evidence))
         result = ask(client, ANSWER_MODEL, CONTEXT_RULES + RESERVATION_INTENT_RULES + ANSWER_PROMPT + """
 印刷組合せを尋ねられ matrix がある場合は、対応可否を matrix だけから判断し引用する。
 単純な可否は結論を一文で答え、全一覧を付けない。一覧では同じ包材をまとめ、製品差だけ補足する。
 該当行がない指定条件は、その製品・包材・単色印刷色の組合せだけが登録表上非対応。
 JAN・QRそれぞれの可否、表面と裏面一括表示の違い、読み取り制限はKnowledgeから別々に評価し引用する。
 混合質問で片方しか確定できない場合は確認できた側を答え、確認できない範囲を明記する。色の登録からコードの可否を推論しない。
-十分な資料で回答できる部分は回答し、その部分に問い合わせ誘導を付けない。
+十分な資料で回答できる部分を先に答え、未確定部分だけ具体的な確認質問や個別窓口へ。既知部分を含む回答は answered とし資料を引用する。
+判断や操作が条件で変わる場合、各条件と結論を対で記述する。条件が確定していれば当てはまる枝だけ、未確定なら必要な枝を示すか具体的に聞き返す。
+挨拶・謝意・解決報告だけには status=acknowledgement、evidence_ids=[]、calculations={}、conflict=false で短く応じる。
+acknowledgement に業務上の事実、外部への案内、受付・実行の主張や約束を含めない。質問があれば通常どおり処理する。
 提示したKnowledgeから適用条件を判断する。FAQ候補は意図・製品・適用条件が一致する場合のみ補助に使う。
 PSI業務の実行依頼には、実行の可否とは別に、資料にある利用者向け手順や窓口を答える。
 回答は質問の解決に必要な内容だけに絞る。手順は箇条書きで書く。
 質問の数値は原文の単位・表記で保持する。言い換えだけに出る換算値や前提は回答に使わない。
 操作を代行できなくても、根拠付きの利用者向け案内がある場合は answered とする。""",
                      {**context, "documents": evidence})
+        record("generated", answer=result.get("answer"), status=result.get("status"),
+               refs=result.get("evidence_ids"))
         if isinstance(result.get("answer"), str):
             result["answer"] = re.sub(r"(?m)^([ \t]*)[0-9]+[.)][ \t]+", r"\1- ", result["answer"])
         if isinstance(result.get("calculations"), dict):
@@ -101,18 +120,24 @@ PSI業務の実行依頼には、実行の可否とは別に、資料にある�
                         '出力はJSON {"outside":true} または {"outside":false} のみ。',
                         context)
             if scope.get("outside") is True:
-                return OUTSIDE, "outside", {}
+                return finish(OUTSIDE, "outside", {})
         if result.get("status") in ("outside", "insufficient") and result.get("evidence_ids"):
             # A label can disagree with useful procedural guidance in the body.
             # Any promoted guidance still needs primary evidence and independent review.
             result["status"] = "answered"
         try:
+            if result.get("status") == "acknowledgement" and (
+                result.get("evidence_ids") != [] or result.get("calculations") != {}
+            ):
+                raise ValueError("Acknowledgement must not assert business information")
             answer, status, cited = verified_answer(result, evidence, users)
             if matrix and matrix["scope"] == "matrix" and status in ("answered", "inferred") and "matrix" not in cited:
                 raise ValueError("Missing matrix source")
-        except (ValueError, DecimalException):
+        except (ValueError, DecimalException) as exc:
+            record("validation", valid=False, reason=str(exc))
             answer, status, cited = "", "insufficient", {}
-        if status in ("answered", "inferred", "ambiguous"):
+        if status in ("answered", "inferred", "ambiguous", "acknowledgement"):
+            record("validation", valid=True)
             review = ask(client, REVIEW_MODEL, CONTEXT_RULES + RESERVATION_INTENT_RULES + """
 JSON {valid:true} または {valid:false,reason:理由} を返す。
 対象や条件の誤り、根拠のない事実・価格・仕様・例外、同一適用条件の矛盾、誤った計算や単位、
@@ -120,15 +145,21 @@ JSON {valid:true} または {valid:false,reason:理由} を返す。
 matrix があれば、記述した製品・包材・単色印刷色の組合せを登録行と照合する。
 複合質問は、色とコード、JANとQR、表面と裏面の条件を独立に検証し、コードについてKnowledgeの引用があるか確認する。
 共通項のまとめを全製品共通と誤読させる表現や、色の登録から材質・コード印刷を推測する回答を棄却。
+操作手順・結論を変える適用条件が欠け、無条件に読める場合は棄却。明示済みの条件に合わない枝は不要。
+acknowledgement は挨拶・謝意・解決報告だけへの返信で、業務上の主張や約束がない場合だけ許可。
+一部資料不足でも、根拠のある部分を説明し、未確定部分を分離した回答は許可する。
 表現上の違いや、質問に必要のない情報を省いたことだけで棄却しない。""",
                          {**context, "answer": answer, "result": result, "references": cited,
                           "related": {key: doc for key, doc in primary.items() if key not in cited}})
+            record("review", valid=review.get("valid") is True, reason=review.get("reason"))
             if review.get("valid") is True:
-                return answer, status, cited
+                return finish(answer, status, cited)
         if knowledge == all_knowledge or result.get("conflict") is True:
             break
     if matrix and matrix["scope"] == "matrix":
         fallback = render_matrix(matrix)
         if fallback:
-            return fallback, "answered", matrix_docs
-    return INSUFFICIENT, "insufficient", {}
+            record("fallback", used=True, reason="matrix_prose_not_accepted")
+            return finish(fallback, "answered", matrix_docs)
+    record("fallback", used=True, reason="no_verified_answer")
+    return finish(INSUFFICIENT, "insufficient", {})
