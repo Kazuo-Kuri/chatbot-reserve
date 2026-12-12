@@ -31,7 +31,7 @@ import numpy as np
 
 from product_film_matcher import ProductFilmMatcher
 from query_expander import expand_query
-from expand_reserve_query import understand_reserve_query
+from expand_reserve_query import remember_reserve_resolution, understand_reserve_query
 
 
 # ============================================================
@@ -133,15 +133,12 @@ def get_session_history(session_id: str):
 
 def add_to_session_history(session_id: str, role: str, content: str):
     history = get_session_history(session_id)
-    history.append(
-        {
-            "role": role,
-            "content": content,
-        }
-    )
+    turn = {"role": role, "content": content}
+    history.append(turn)
 
     if len(history) > 10:
         history[:] = history[-10:]
+    return turn
 
 
 # ============================================================
@@ -758,7 +755,7 @@ def chat():
             )
         )
 
-        add_to_session_history(
+        user_turn = add_to_session_history(
             session_id,
             "user",
             user_q,
@@ -783,6 +780,7 @@ def chat():
             expanded_q, matrix_evidence, relevant_history = understand_reserve_query(
                 client, user_q, session_history, pf_matcher
             )
+            remember_reserve_resolution(user_turn, expanded_q, matrix_evidence, relevant_history)
         else:
             expanded_q = expand_query(user_q, session_history)
             film_match = pf_matcher.match(user_q, session_history)

@@ -1,7 +1,7 @@
 from unittest import TestCase
 from unittest.mock import patch
 
-from expand_reserve_query import understand_reserve_query
+from expand_reserve_query import remember_reserve_resolution, understand_reserve_query
 from product_film_matcher import ProductFilmMatcher
 from rag_knowledge_e2 import answer_e2
 
@@ -80,3 +80,17 @@ class ReserveMatrixTests(TestCase):
         self.assertEqual(understand_reserve_query(None, "賞味期限は？", [
             {"role": "user", "content": "ゴールド印刷できますか？"},
         ], self.matcher), ("賞味期限は？", None, []))
+
+
+    @patch("rag_hybrid.ask")
+    def test_selected_followup_resolves_its_original_user_dependencies(self, ask):
+        first = {"role": "user", "content": "ゴールド印刷できますか？"}
+        second = {"role": "user", "content": "どのような外装にできますか？"}
+        remember_reserve_resolution(second, "ゴールド印刷が可能な外装は？",
+                                    {"filters": {"colors": ["ゴールド"]}}, [first])
+        ask.return_value = dict(query="X型でゴールド印刷が可能な外装", source="matrix",
+                                products=["X型"], films=[], colors=["ゴールド"], history_ids=[0])
+        _, evidence, relevant = understand_reserve_query(None, "X型の場合は？", [second], self.matcher)
+        self.assertEqual(relevant, [first, {"role": "user", "content": second["content"]}])
+        self.assertEqual(evidence["filters"]["colors"], ["ゴールド"])
+        self.assertEqual(ask.call_args.args[3]["history"][0]["resolved_query"], "ゴールド印刷が可能な外装は？")

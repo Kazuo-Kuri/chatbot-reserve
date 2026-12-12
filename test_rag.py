@@ -18,13 +18,14 @@ from rag_hybrid import answer_question, choose, retrieve
 
 
 from rag_knowledge_e2 import answer_e2
+from expand_reserve_query import remember_reserve_resolution
 
 
 def load_app_logic():
     source = Path('app.py').read_text(encoding='utf-8')
     env = dict(os=os, json=json, np=np, faiss=faiss, time=time, traceback=traceback,
                client=Mock(), load_artifacts=load_artifacts, Any=Any, cast=cast,
-               answer_e2=answer_e2, answer_question=answer_question, choose=choose, retrieve=retrieve, session_histories={}, HISTORY_TTL=1800,
+               answer_e2=answer_e2, remember_reserve_resolution=remember_reserve_resolution, answer_question=answer_question, choose=choose, retrieve=retrieve, session_histories={}, HISTORY_TTL=1800,
                VECTOR_PATH='data/vector_data.npy', INDEX_PATH='data/index.faiss',
                RESERVE_VECTOR_PATH='data/reserve_vector_data.npy',
                RESERVE_INDEX_PATH='data/reserve_index.faiss',
