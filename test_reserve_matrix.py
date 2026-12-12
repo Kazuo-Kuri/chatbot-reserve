@@ -4,7 +4,6 @@ from unittest.mock import patch
 from expand_reserve_query import understand_reserve_query
 from product_film_matcher import ProductFilmMatcher
 from rag_knowledge_e2 import answer_e2
-from rag_hybrid import INSUFFICIENT
 
 
 class ReserveMatrixTests(TestCase):
@@ -48,5 +47,18 @@ class ReserveMatrixTests(TestCase):
                       evidence_ids=["matrix"])
         ask.side_effect = [result, {"valid":True}, result, {"valid":False}]
         self.assertEqual(answer_e2(None,"質問","質問",[],[],{},matrix=evidence)[0], "対応していません。")
-        self.assertEqual(answer_e2(None,"質問","質問",[],[],{},matrix=evidence)[0], INSUFFICIENT)
+        self.assertIn("対応する組み合わせはありません", answer_e2(None,"質問","質問",[],[],{},matrix=evidence)[0])
         retrieval.assert_not_called()
+
+    @patch("rag_knowledge_e2.ask")
+    def test_rejected_positive_list_uses_registered_rows(self, ask):
+        evidence = self.matcher.select_evidence(dict(
+            source="matrix", products=["X型"], films=[], colors=["ゴールド"]
+        ))
+        ask.return_value = {"status": "answered", "answer": "未確認の説明", "evidence_ids": []}
+        answer, status, refs = answer_e2(None, "外装は？", "外装は？", [], [], {}, matrix=evidence)
+        self.assertEqual(status, "answered")
+        self.assertEqual(set(refs), {"matrix"})
+        for film in evidence["rows"]["X型"]:
+            self.assertIn(film, answer)
+        self.assertNotIn("クラフト包材", answer)

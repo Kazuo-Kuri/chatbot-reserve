@@ -22,6 +22,41 @@ def normalize_operands(node):
             normalize_operands(child)
 
 
+def render_matrix(matrix):
+    """Use only registered values when prose could not be verified."""
+    filters, rows = matrix["filters"], matrix["rows"]
+    for key in ("products", "films", "colors"):
+        if not isinstance(filters.get(key), list):
+            return None
+    titles = {"products": "製品", "films": "外装", "colors": "印刷色"}
+    scope = "、".join(f"{titles[k]}「{'・'.join(filters[k])}」" for k in titles if filters[k])
+    scope = scope or "全製品"
+    grouped = {}
+    empty = []
+    for product, films in rows.items():
+        if not films:
+            empty.append(product)
+            continue
+        groups = {}
+        for film, colors in films.items():
+            groups.setdefault(tuple(colors), []).append(film)
+        key = tuple((tuple(names), colors) for colors, names in groups.items())
+        grouped.setdefault(key, []).append(product)
+    if not grouped:
+        return f"{scope}では、登録表上、対応する組み合わせはありません。"
+    lines = [f"{scope}で選べる外装・単色印刷の組み合わせです。"]
+    for groups, products in grouped.items():
+        lines.append("・" + "／".join(products))
+        for films, colors in groups:
+            detail = "、".join(films)
+            if not filters["colors"]:
+                detail += "（" + "・".join(colors) + "）"
+            lines.append("  - " + detail)
+    if empty:
+        lines.append("該当する登録がない製品：" + "、".join(empty))
+    return "\n".join(lines)
+
+
 def answer_e2(client, question, rewritten, history, groups, documents, depth=15, *, matrix=None):
     all_knowledge = {key: doc for key, doc in documents.items() if doc["kind"] == "knowledge"}
     users = {"current": question}
@@ -42,8 +77,10 @@ def answer_e2(client, question, rewritten, history, groups, documents, depth=15,
         evidence = {**knowledge, **faq, **matrix_docs}
         result = ask(client, ANSWER_MODEL, CONTEXT_RULES + ANSWER_PROMPT + """
 印刷組合せを尋ねられ matrix がある場合は、対応可否を matrix だけから判断し引用する。
-同じ対応包材はまとめ、質問への結論を最初に述べる。製品差がある場合は条件を示す。
-該当行がない指定条件は登録表上非対応。材質やJAN/QRの可否を色の登録から推測しない。
+単純な可否は結論を一文で答え、全一覧を付けない。一覧では同じ包材をまとめ、製品差だけ補足する。
+該当行がない指定条件は、その製品・包材・単色印刷色の組合せだけが登録表上非対応。
+JAN・QRそれぞれの可否、表面と裏面一括表示の違い、読み取り制限はKnowledgeから別々に評価し引用する。
+混合質問で片方しか確定できない場合は確認できた側を答え、確認できない範囲を明記する。色の登録からコードの可否を推論しない。
 十分な資料で回答できる部分は回答し、その部分に問い合わせ誘導を付けない。
 提示したKnowledgeから適用条件を判断する。FAQ候補は意図・製品・適用条件が一致する場合のみ補助に使う。
 PSI業務の実行依頼には、実行の可否とは別に、資料にある利用者向け手順や窓口を答える。
@@ -70,7 +107,7 @@ PSI業務の実行依頼には、実行の可否とは別に、資料にある�
             result["status"] = "answered"
         try:
             answer, status, cited = verified_answer(result, evidence, users)
-            if matrix and status in ("answered", "inferred") and "matrix" not in cited:
+            if matrix and matrix["scope"] == "matrix" and status in ("answered", "inferred") and "matrix" not in cited:
                 raise ValueError("Missing matrix source")
         except (ValueError, DecimalException):
             answer, status, cited = "", "insufficient", {}
@@ -79,7 +116,8 @@ PSI業務の実行依頼には、実行の可否とは別に、資料にある�
 JSON {valid:true} または {valid:false,reason:理由} を返す。
 対象や条件の誤り、根拠のない事実・価格・仕様・例外、同一適用条件の矛盾、誤った計算や単位、
 未実行業務の主張・約束があれば棄却。資料から導ける推論、妥当な留保、条件を尋ねるだけの回答は許可する。
-matrix があれば、対応する各製品・包材・色の組合せを登録行と照合する。
+matrix があれば、記述した製品・包材・単色印刷色の組合せを登録行と照合する。
+複合質問は、色とコード、JANとQR、表面と裏面の条件を独立に検証し、コードについてKnowledgeの引用があるか確認する。
 共通項のまとめを全製品共通と誤読させる表現や、色の登録から材質・コード印刷を推測する回答を棄却。
 表現上の違いや、質問に必要のない情報を省いたことだけで棄却しない。""",
                          {**context, "answer": answer, "result": result, "references": cited,
@@ -88,4 +126,8 @@ matrix があれば、対応する各製品・包材・色の組合せを登録�
                 return answer, status, cited
         if knowledge == all_knowledge or result.get("conflict") is True:
             break
+    if matrix and matrix["scope"] == "matrix":
+        fallback = render_matrix(matrix)
+        if fallback:
+            return fallback, "answered", matrix_docs
     return INSUFFICIENT, "insufficient", {}
