@@ -7,7 +7,7 @@ import ipaddress
 
 from rag_artifacts import load_artifacts
 from rag_hybrid import answer_question, choose, retrieve
-from rag_knowledge import answer_from_knowledge
+from rag_knowledge_e2 import answer_e2
 import threading
 import traceback
 from datetime import datetime
@@ -813,7 +813,7 @@ def chat():
             ))
 
         if use_reserve:
-            answer, status, evidence = answer_from_knowledge(
+            answer, status, evidence = answer_e2(
                 client, user_q, expanded_q, session_history, groups, documents
             )
         else:

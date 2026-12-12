@@ -17,14 +17,14 @@ from rag_artifacts import load_artifacts
 from rag_hybrid import answer_question, choose, retrieve
 
 
-from rag_knowledge import answer_from_knowledge
+from rag_knowledge_e2 import answer_e2
 
 
 def load_app_logic():
     source = Path('app.py').read_text(encoding='utf-8')
     env = dict(os=os, json=json, np=np, faiss=faiss, time=time, traceback=traceback,
                client=Mock(), load_artifacts=load_artifacts, Any=Any, cast=cast,
-               answer_from_knowledge=answer_from_knowledge, answer_question=answer_question, choose=choose, retrieve=retrieve, session_histories={}, HISTORY_TTL=1800,
+               answer_e2=answer_e2, answer_question=answer_question, choose=choose, retrieve=retrieve, session_histories={}, HISTORY_TTL=1800,
                VECTOR_PATH='data/vector_data.npy', INDEX_PATH='data/index.faiss',
                RESERVE_VECTOR_PATH='data/reserve_vector_data.npy',
                RESERVE_INDEX_PATH='data/reserve_index.faiss',
@@ -81,7 +81,7 @@ class RagTests(unittest.TestCase):
             payload = ({"ids": selected, "sufficient": bool(selected)}
                        if kwargs["model"] == "gpt-5.6-luna" else
                        {"status": "insufficient" if indices is not None else "answered",
-                        "answer": "回答", "conflict": False, "evidence_ids": selected})
+                        "answer": "回答", "conflict": False, "evidence_ids": selected if indices is None else []})
             return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))])
         e['client'].chat.completions.create.side_effect = completion
         result = e['chat']()

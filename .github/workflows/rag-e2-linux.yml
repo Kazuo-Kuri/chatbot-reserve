@@ -1,7 +1,7 @@
 name: E2 isolated Linux verification
 on:
   push:
-    branches: [codex/rag-e2-linux]
+    branches: [codex/rag-e2-release]
 permissions:
   contents: read
 jobs:
@@ -64,9 +64,7 @@ jobs:
           from unittest.mock import patch
           patch("google.oauth2.service_account.Credentials.from_service_account_info").start()
           patch("googleapiclient.discovery.build").start()
-          from rag_knowledge_e2 import answer_e2
-          with patch('app.answer_from_knowledge', side_effect=answer_e2), \
-               patch('app.expand_reserve_query', side_effect=lambda q, h: q), \
+          with patch('app.expand_reserve_query', side_effect=lambda q, h: q), \
                patch('app.log_chat_history'), \
                patch('rag_knowledge_e2.retrieve', return_value={}), \
                patch('rag_knowledge_e2.ask', side_effect=[
