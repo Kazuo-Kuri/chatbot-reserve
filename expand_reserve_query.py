@@ -72,7 +72,7 @@ def understand_reserve_query(client, question, history, matrix):
 話題が変わったら古い条件を捨てる。数字・単位を変更、換算、追加しない。
 登録色で単色印刷できるか、どの外装・色・製品が選べるかは matrix。色だけの印刷可否も matrix。材質、印刷特性、JAN/QR、入稿、納期、
 製造数、フルカラー等の条件は knowledge。組合せと別の仕様・判断の両方が必要なら both。
-質問には回答せず、必ず全5項目を持つJSONオブジェクトを返す。例：{"query":"補完済み質問","source":"matrix","products":[],"films":[],"colors":[]}。各配列は今回明示または履歴から確定した
+予約の変更・キャンセル・復旧・数量は knowledge。全製品の対応表を明示的に求める場合だけ full_catalog=true。質問には回答せず、必ず全6項目を持つJSONオブジェクトを返す。例：{"query":"補完済み質問","source":"matrix","products":[],"films":[],"colors":[],"full_catalog":false}。各配列は今回明示または履歴から確定した
 条件のみ、対応するカタログの完全一致文字列。未指定の軸は空配列。色は単色印刷色を指す。
 材質の質問を印刷色の質問へ変更しない。印刷色とJAN/QRの組み合わせを同時に指定した質問は both。""",
                  {"question": question, "history": users, "catalog": matrix.catalog()})
@@ -82,4 +82,7 @@ def understand_reserve_query(client, question, history, matrix):
     if source == "knowledge":
         return query.strip(), None
     selected = matrix.select_evidence(result)
+    if selected and all(not filters for filters in selected["filters"].values()):
+        if result.get("full_catalog") is not True:
+            selected = None
     return query.strip(), (selected if selected else None)

@@ -62,3 +62,12 @@ class ReserveMatrixTests(TestCase):
         for film in evidence["rows"]["X型"]:
             self.assertIn(film, answer)
         self.assertNotIn("クラフト包材", answer)
+
+    @patch("rag_hybrid.ask")
+    def test_unscoped_matrix_does_not_replace_booking_guidance(self, ask):
+        ask.return_value = dict(query="製品種類を変更したい", source="matrix",
+                                products=[], films=[], colors=[], full_catalog=False)
+        self.assertEqual(
+            understand_reserve_query(None, "製品種類を変更したい", [], self.matcher),
+            ("製品種類を変更したい", None),
+        )
