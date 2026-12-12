@@ -5,7 +5,7 @@ import json
 
 from expand_reserve_query import RESERVATION_INTENT_RULES
 from rag_knowledge import (
-    ANSWER_MODEL, CONTEXT_RULES, INSUFFICIENT, OUTSIDE, REVIEW_MODEL,
+    ANSWER_MODEL, CONTEXT_RULES, INSUFFICIENT, OUTSIDE, REVIEW_MODEL, numbers,
     ask, retrieve, verified_answer,
 )
 
@@ -58,6 +58,16 @@ def render_matrix(matrix):
     return "\n".join(lines)
 
 
+def remove_inline_reference_labels(answer, refs):
+    """Remove display-only labels when the same ID is in structured citations."""
+    if not isinstance(refs, list):
+        return answer
+    for ref in refs:
+        if isinstance(ref, str) and re.fullmatch(r"[nr][0-9]+", ref):
+            answer = answer.replace(f"【{ref}】", "").replace(f"[{ref}]", "").replace(f"［{ref}］", "")
+    return answer
+
+
 def answer_e2(client, question, rewritten, history, groups, documents, depth=15, *, matrix=None, diagnose=None):
     def record(event, **fields):
         if diagnose is not None:
@@ -87,6 +97,7 @@ def answer_e2(client, question, rewritten, history, groups, documents, depth=15,
     primary = {key: doc for key, doc in candidates.items() if doc["kind"] == "knowledge"}
     faq = {key: doc for key, doc in candidates.items() if doc["kind"] == "faq"}
     corpora = ({},) if matrix and matrix["scope"] == "matrix" else (primary or all_knowledge, all_knowledge)
+    repair = None
     for knowledge in corpora:
         evidence = {**knowledge, **faq, **matrix_docs}
         record("generation_sources", ids=list(evidence))
@@ -97,6 +108,9 @@ def answer_e2(client, question, rewritten, history, groups, documents, depth=15,
 JAN・QRそれぞれの可否、表面と裏面一括表示の違い、読み取り制限はKnowledgeから別々に評価し引用する。
 混合質問で片方しか確定できない場合は確認できた側を答え、確認できない範囲を明記する。色の登録からコードの可否を推論しない。
 十分な資料で回答できる部分を先に答え、未確定部分だけ具体的な確認質問や個別窓口へ。既知部分を含む回答は answered とし資料を引用する。
+資料IDは evidence_ids のみに記載する。数値は該当する主張・単位・条件まで根拠資料に一致させ、必要なKnowledgeを引用する。FAQだけにある数値は出力しない。
+repair がある場合、前回答の不合格理由を確認し、根拠がある部分を保つ。不適切な主張は正しい出典で修正するか、その主張全体を省く。
+条件・例外・範囲の一部だけを削除しない。残る情報で回答できない場合は具体的に聞き返すか個別窓口を案内する。
 判断や操作が条件で変わる場合、各条件と結論を対で記述する。条件が確定していれば当てはまる枝だけ、未確定なら必要な枝を示すか具体的に聞き返す。
 挨拶・謝意・解決報告だけには status=acknowledgement、evidence_ids=[]、calculations={}、conflict=false で短く応じる。
 acknowledgement に業務上の事実、外部への案内、受付・実行の主張や約束を含めない。質問があれば通常どおり処理する。
@@ -105,11 +119,12 @@ PSI業務の実行依頼には、実行の可否とは別に、資料にある�
 回答は質問の解決に必要な内容だけに絞る。手順は箇条書きで書く。
 質問の数値は原文の単位・表記で保持する。言い換えだけに出る換算値や前提は回答に使わない。
 操作を代行できなくても、根拠付きの利用者向け案内がある場合は answered とする。""",
-                     {**context, "documents": evidence})
+                     {**context, "documents": evidence, **({"repair": repair} if repair else {})})
         record("generated", answer=result.get("answer"), status=result.get("status"),
                refs=result.get("evidence_ids"))
         if isinstance(result.get("answer"), str):
             result["answer"] = re.sub(r"(?m)^([ \t]*)[0-9]+[.)][ \t]+", r"\1- ", result["answer"])
+            result["answer"] = remove_inline_reference_labels(result["answer"], result.get("evidence_ids"))
         if isinstance(result.get("calculations"), dict):
             for calculation in result["calculations"].values():
                 if isinstance(calculation, dict):
@@ -134,12 +149,23 @@ PSI業務の実行依頼には、実行の可否とは別に、資料にある�
             if matrix and matrix["scope"] == "matrix" and status in ("answered", "inferred") and "matrix" not in cited:
                 raise ValueError("Missing matrix source")
         except (ValueError, DecimalException) as exc:
-            record("validation", valid=False, reason=str(exc))
+            repair = {"reason": str(exc), "answer": result.get("answer"), "refs": result.get("evidence_ids")}
+            if str(exc) == "Unsupported numerical claim":
+                refs = result["evidence_ids"]
+                allowed = set().union(*(numbers(evidence[key]["text"]) for key in refs
+                                        if evidence[key]["kind"] == "knowledge"),
+                                      *(numbers(text) for text in users.values()))
+                repair["unsupported_values"] = sorted(str(n) for n in numbers(result["answer"]) - allowed)
+            record("validation", valid=False, reason=str(exc),
+                   unsupported_values=repair.get("unsupported_values", []))
             answer, status, cited = "", "insufficient", {}
         if status in ("answered", "inferred", "ambiguous", "acknowledgement"):
             record("validation", valid=True)
             review = ask(client, REVIEW_MODEL, CONTEXT_RULES + RESERVATION_INTENT_RULES + """
-JSON {valid:true} または {valid:false,reason:理由} を返す。
+JSON {valid,reason,condition_omission} を返す。
+まず原文と履歴からお客様が明示した条件を確認する。引用資料の条件別の結論と回答の操作順を比較する。
+適用条件を省いて手順が一般化されていれば、condition_omission=true とし漏れた条件と結論を reason に示す。
+数値の一致だけで許可しない。製品・単位・範囲・数量の意味・適用条件を、数値と一緒に引用資料と照合する。
 対象や条件の誤り、根拠のない事実・価格・仕様・例外、同一適用条件の矛盾、誤った計算や単位、
 未実行業務の主張・約束があれば棄却。資料から導ける推論、妥当な留保、条件を尋ねるだけの回答は許可する。
 matrix があれば、記述した製品・包材・単色印刷色の組合せを登録行と照合する。
@@ -151,9 +177,14 @@ acknowledgement は挨拶・謝意・解決報告だけへの返信で、業務�
 表現上の違いや、質問に必要のない情報を省いたことだけで棄却しない。""",
                          {**context, "answer": answer, "result": result, "references": cited,
                           "related": {key: doc for key, doc in primary.items() if key not in cited}})
-            record("review", valid=review.get("valid") is True, reason=review.get("reason"))
-            if review.get("valid") is True:
+            accepted = review.get("valid") is True and review.get("condition_omission") is not True
+            reason = review.get("reason") or (
+                "Missing applicable condition" if review.get("condition_omission") is True else "Answer not accepted"
+            )
+            record("review", valid=accepted, reason=review.get("reason"))
+            if accepted:
                 return finish(answer, status, cited)
+            repair = {"reason": reason, "answer": answer, "refs": list(cited)}
         if knowledge == all_knowledge or result.get("conflict") is True:
             break
     if matrix and matrix["scope"] == "matrix":
