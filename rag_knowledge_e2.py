@@ -3,6 +3,7 @@ from decimal import DecimalException
 import re
 import json
 
+from expand_reserve_query import RESERVATION_INTENT_RULES
 from rag_knowledge import (
     ANSWER_MODEL, CONTEXT_RULES, INSUFFICIENT, OUTSIDE, REVIEW_MODEL,
     ask, retrieve, verified_answer,
@@ -75,7 +76,7 @@ def answer_e2(client, question, rewritten, history, groups, documents, depth=15,
     corpora = ({},) if matrix and matrix["scope"] == "matrix" else (primary or all_knowledge, all_knowledge)
     for knowledge in corpora:
         evidence = {**knowledge, **faq, **matrix_docs}
-        result = ask(client, ANSWER_MODEL, CONTEXT_RULES + ANSWER_PROMPT + """
+        result = ask(client, ANSWER_MODEL, CONTEXT_RULES + RESERVATION_INTENT_RULES + ANSWER_PROMPT + """
 印刷組合せを尋ねられ matrix がある場合は、対応可否を matrix だけから判断し引用する。
 単純な可否は結論を一文で答え、全一覧を付けない。一覧では同じ包材をまとめ、製品差だけ補足する。
 該当行がない指定条件は、その製品・包材・単色印刷色の組合せだけが登録表上非対応。
@@ -112,7 +113,7 @@ PSI業務の実行依頼には、実行の可否とは別に、資料にある�
         except (ValueError, DecimalException):
             answer, status, cited = "", "insufficient", {}
         if status in ("answered", "inferred", "ambiguous"):
-            review = ask(client, REVIEW_MODEL, CONTEXT_RULES + """
+            review = ask(client, REVIEW_MODEL, CONTEXT_RULES + RESERVATION_INTENT_RULES + """
 JSON {valid:true} または {valid:false,reason:理由} を返す。
 対象や条件の誤り、根拠のない事実・価格・仕様・例外、同一適用条件の矛盾、誤った計算や単位、
 未実行業務の主張・約束があれば棄却。資料から導ける推論、妥当な留保、条件を尋ねるだけの回答は許可する。
