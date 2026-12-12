@@ -53,7 +53,7 @@ class RagTests(unittest.TestCase):
                      get_json=lambda **_kwargs: {'question': question, 'session_id': 'test'}),
                  jsonify=lambda x: x, GREETING_PATTERNS=[], base_prompt='SYSTEM',
                  expand_query=Mock(return_value='normal expanded'),
-                 understand_reserve_query=Mock(return_value=('reserve expanded', None)),
+                 understand_reserve_query=Mock(return_value=('reserve expanded', None, [])),
                  get_embedding=Mock(return_value=np.zeros(1536, dtype='float32')),
                  pf_matcher=Mock(), log_chat_history=Mock())
         e['pf_matcher'].format_match_info.return_value = ''

@@ -22,20 +22,21 @@ class ReserveMatrixTests(TestCase):
     @patch("rag_hybrid.ask")
     def test_shared_intent_receives_only_user_history(self, ask):
         ask.return_value = dict(query="ゴールド印刷が可能な外装", source="matrix",
-                                products=[], films=[], colors=["ゴールド"])
-        query, evidence = understand_reserve_query(None, "どのような外装にできますか？", [
+                                products=[], films=[], colors=["ゴールド"], history_ids=[0])
+        query, evidence, relevant = understand_reserve_query(None, "どのような外装にできますか？", [
             {"role":"user","content":"ゴールド印刷できますか？"},
             {"role":"assistant","content":"この文は業務根拠ではない。"},
         ], self.matcher)
         self.assertEqual(query, "ゴールド印刷が可能な外装")
-        self.assertEqual(ask.call_args.args[3]["history"], ["ゴールド印刷できますか？"])
+        self.assertEqual(ask.call_args.args[3]["history"], [{"id": 0, "text": "ゴールド印刷できますか？"}])
+        self.assertEqual(relevant, [{"role": "user", "content": "ゴールド印刷できますか？"}])
         self.assertTrue(all(colors == ["ゴールド"] for films in evidence["rows"].values()
                             for colors in films.values()))
 
-    @patch("rag_hybrid.ask", return_value={"source":"knowledge","query":"クラフト包材の材質"})
+    @patch("rag_hybrid.ask", return_value={"source":"knowledge","query":"クラフト包材の材質","history_ids":[]})
     def test_material_question_does_not_receive_matrix(self, _):
         self.assertEqual(understand_reserve_query(None, "クラフトの材質は？", [], self.matcher),
-                         ("クラフト包材の材質", None))
+                         ("クラフトの材質は？", None, []))
 
     @patch("rag_knowledge_e2.retrieve")
     @patch("rag_knowledge_e2.ask")
@@ -66,8 +67,16 @@ class ReserveMatrixTests(TestCase):
     @patch("rag_hybrid.ask")
     def test_unscoped_matrix_does_not_replace_booking_guidance(self, ask):
         ask.return_value = dict(query="製品種類を変更したい", source="matrix",
-                                products=[], films=[], colors=[], full_catalog=False)
+                                products=[], films=[], colors=[], full_catalog=False, history_ids=[])
         self.assertEqual(
             understand_reserve_query(None, "製品種類を変更したい", [], self.matcher),
-            ("製品種類を変更したい", None),
+            ("製品種類を変更したい", None, []),
         )
+
+    @patch("rag_hybrid.ask")
+    def test_new_topic_uses_original_even_when_rewrite_contains_old_condition(self, ask):
+        ask.return_value = {"query": "ゴールド印刷の場合の賞味期限は？",
+                            "source": "knowledge", "history_ids": []}
+        self.assertEqual(understand_reserve_query(None, "賞味期限は？", [
+            {"role": "user", "content": "ゴールド印刷できますか？"},
+        ], self.matcher), ("賞味期限は？", None, []))

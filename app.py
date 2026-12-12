@@ -780,7 +780,7 @@ def chat():
 
         matrix_evidence = None
         if use_reserve:
-            expanded_q, matrix_evidence = understand_reserve_query(
+            expanded_q, matrix_evidence, relevant_history = understand_reserve_query(
                 client, user_q, session_history, pf_matcher
             )
         else:
@@ -804,7 +804,7 @@ def chat():
 
         if use_reserve:
             answer, status, evidence = answer_e2(
-                client, user_q, expanded_q, session_history, groups, documents, matrix=matrix_evidence
+                client, user_q, expanded_q, relevant_history, groups, documents, matrix=matrix_evidence
             )
         else:
             try:

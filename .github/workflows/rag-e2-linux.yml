@@ -64,7 +64,7 @@ jobs:
           from unittest.mock import patch
           patch("google.oauth2.service_account.Credentials.from_service_account_info").start()
           patch("googleapiclient.discovery.build").start()
-          with patch('app.understand_reserve_query', side_effect=lambda c, q, h, m: (q, None)), \
+          with patch('app.understand_reserve_query', side_effect=lambda c, q, h, m: (q, None, [])), \
                patch('app.log_chat_history'), \
                patch('rag_knowledge_e2.retrieve', return_value={}), \
                patch('rag_knowledge_e2.ask', side_effect=[
