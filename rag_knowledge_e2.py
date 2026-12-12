@@ -1,6 +1,7 @@
 """Experimental E2. Keep the arithmetic and answer safety checks from E."""
 from decimal import DecimalException
 import re
+import json
 
 from rag_knowledge import (
     ANSWER_MODEL, CONTEXT_RULES, INSUFFICIENT, OUTSIDE, REVIEW_MODEL,
@@ -21,21 +22,29 @@ def normalize_operands(node):
             normalize_operands(child)
 
 
-def answer_e2(client, question, rewritten, history, groups, documents, depth=15):
+def answer_e2(client, question, rewritten, history, groups, documents, depth=15, *, matrix=None):
     all_knowledge = {key: doc for key, doc in documents.items() if doc["kind"] == "knowledge"}
     users = {"current": question}
     users.update({f"history{i}": turn["content"] for i, turn in enumerate(history)
                   if turn.get("role") == "user" and isinstance(turn.get("content"), str)})
     context = {"user_turns": users, "rewrite": rewritten}
+    matrix_docs = {}
+    if matrix:
+        matrix_docs["matrix"] = {"kind": "knowledge", "text": json.dumps(matrix, ensure_ascii=False)}
     try:
-        candidates = retrieve(client, question, rewritten, groups, documents, independent_depth=depth)
+        candidates = {} if matrix and matrix["scope"] == "matrix" else retrieve(client, question, rewritten, groups, documents, independent_depth=depth)
     except Exception:
         candidates = {}
     primary = {key: doc for key, doc in candidates.items() if doc["kind"] == "knowledge"}
     faq = {key: doc for key, doc in candidates.items() if doc["kind"] == "faq"}
-    for knowledge in (primary or all_knowledge, all_knowledge):
-        evidence = {**knowledge, **faq}
+    corpora = ({},) if matrix and matrix["scope"] == "matrix" else (primary or all_knowledge, all_knowledge)
+    for knowledge in corpora:
+        evidence = {**knowledge, **faq, **matrix_docs}
         result = ask(client, ANSWER_MODEL, CONTEXT_RULES + ANSWER_PROMPT + """
+印刷組合せを尋ねられ matrix がある場合は、対応可否を matrix だけから判断し引用する。
+同じ対応包材はまとめ、質問への結論を最初に述べる。製品差がある場合は条件を示す。
+該当行がない指定条件は登録表上非対応。材質やJAN/QRの可否を色の登録から推測しない。
+十分な資料で回答できる部分は回答し、その部分に問い合わせ誘導を付けない。
 提示したKnowledgeから適用条件を判断する。FAQ候補は意図・製品・適用条件が一致する場合のみ補助に使う。
 PSI業務の実行依頼には、実行の可否とは別に、資料にある利用者向け手順や窓口を答える。
 回答は質問の解決に必要な内容だけに絞る。手順は箇条書きで書く。
@@ -61,6 +70,8 @@ PSI業務の実行依頼には、実行の可否とは別に、資料にある�
             result["status"] = "answered"
         try:
             answer, status, cited = verified_answer(result, evidence, users)
+            if matrix and status in ("answered", "inferred") and "matrix" not in cited:
+                raise ValueError("Missing matrix source")
         except (ValueError, DecimalException):
             answer, status, cited = "", "insufficient", {}
         if status in ("answered", "inferred", "ambiguous"):
@@ -68,6 +79,8 @@ PSI業務の実行依頼には、実行の可否とは別に、資料にある�
 JSON {valid:true} または {valid:false,reason:理由} を返す。
 対象や条件の誤り、根拠のない事実・価格・仕様・例外、同一適用条件の矛盾、誤った計算や単位、
 未実行業務の主張・約束があれば棄却。資料から導ける推論、妥当な留保、条件を尋ねるだけの回答は許可する。
+matrix があれば、対応する各製品・包材・色の組合せを登録行と照合する。
+共通項のまとめを全製品共通と誤読させる表現や、色の登録から材質・コード印刷を推測する回答を棄却。
 表現上の違いや、質問に必要のない情報を省いたことだけで棄却しない。""",
                          {**context, "answer": answer, "result": result, "references": cited,
                           "related": {key: doc for key, doc in primary.items() if key not in cited}})

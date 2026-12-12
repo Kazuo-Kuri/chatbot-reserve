@@ -53,7 +53,7 @@ class RagTests(unittest.TestCase):
                      get_json=lambda **_kwargs: {'question': question, 'session_id': 'test'}),
                  jsonify=lambda x: x, GREETING_PATTERNS=[], base_prompt='SYSTEM',
                  expand_query=Mock(return_value='normal expanded'),
-                 expand_reserve_query=Mock(return_value='reserve expanded'),
+                 understand_reserve_query=Mock(return_value=('reserve expanded', None)),
                  get_embedding=Mock(return_value=np.zeros(1536, dtype='float32')),
                  pf_matcher=Mock(), log_chat_history=Mock())
         e['pf_matcher'].format_match_info.return_value = ''
@@ -96,7 +96,10 @@ class RagTests(unittest.TestCase):
             e["index"].search.assert_called_once()
         else:
             e["reserve_index"].search.assert_not_called()
-        e['expand_reserve_query' if reserve else 'expand_query'].assert_called_once_with(question, [])
+        if reserve:
+            e['understand_reserve_query'].assert_called_once_with(e['client'], question, [], e['pf_matcher'])
+        else:
+            e['expand_query'].assert_called_once_with(question, [])
         call = next(call.kwargs for call in reversed(e['client'].chat.completions.create.call_args_list)
                     if call.kwargs["model"] == "gpt-5.6-sol")
         self.assertEqual(call['model'], 'gpt-5.6-sol')
@@ -106,7 +109,10 @@ class RagTests(unittest.TestCase):
         self.assertIn('Q: '+e[prefix+'faq_questions'][0]+'\nA: '+e[prefix+'faq_answers'][0], texts)
         self.assertIn(e[prefix+'knowledge_contents'][0], texts)
         self.assertEqual(payload["user_turns"]["current"] if reserve else payload["question"], question)
-        e['pf_matcher'].match.assert_called_once_with(question, [])
+        if reserve:
+            e['pf_matcher'].match.assert_not_called()
+        else:
+            e['pf_matcher'].match.assert_called_once_with(question, [])
         e['log_chat_history'].assert_called_once()
 
     def test_reservation(self):

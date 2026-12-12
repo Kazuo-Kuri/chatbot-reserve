@@ -31,7 +31,7 @@ import numpy as np
 
 from product_film_matcher import ProductFilmMatcher
 from query_expander import expand_query
-from expand_reserve_query import expand_reserve_query
+from expand_reserve_query import understand_reserve_query
 
 
 # ============================================================
@@ -778,31 +778,21 @@ def chat():
         # Query Expansion
         # ----------------------------------------------------
 
+        matrix_evidence = None
         if use_reserve:
-            expanded_q = (
-                expand_reserve_query(
-                    user_q,
-                    session_history,
-                )
+            expanded_q, matrix_evidence = understand_reserve_query(
+                client, user_q, session_history, pf_matcher
             )
-
         else:
-            expanded_q = (
-                expand_query(
-                    user_q,
-                    session_history,
-                )
-            )
-
-        # Preserve the deterministic product/film matrix path.
-        film_match = pf_matcher.match(user_q, session_history)
-        if not use_reserve and film_match.get("type") == "matrix_combinations" and any(
-            word in user_q for word in ("フィルム", "包材", "外装", "素材", "印刷色", "カラー")
-        ):
-            answer = pf_matcher.format_match_info(film_match, fallback=not film_match.get("matched"))
-            add_to_session_history(session_id, "assistant", answer)
-            log_chat_history(user_q, answer, "product_film_matrix", False)
-            return jsonify({"response": answer, "original_question": user_q, "expanded_question": expanded_q})
+            expanded_q = expand_query(user_q, session_history)
+            film_match = pf_matcher.match(user_q, session_history)
+            if film_match.get("type") == "matrix_combinations" and any(
+                word in user_q for word in ("フィルム", "包材", "外装", "素材", "印刷色", "カラー")
+            ):
+                answer = pf_matcher.format_match_info(film_match, fallback=not film_match.get("matched"))
+                add_to_session_history(session_id, "assistant", answer)
+                log_chat_history(user_q, answer, "product_film_matrix", False)
+                return jsonify({"response": answer, "original_question": user_q, "expanded_question": expanded_q})
 
         groups = [("n", index)]
         documents = make_documents("n", faq_questions, faq_answers, knowledge_contents)
@@ -814,7 +804,7 @@ def chat():
 
         if use_reserve:
             answer, status, evidence = answer_e2(
-                client, user_q, expanded_q, session_history, groups, documents
+                client, user_q, expanded_q, session_history, groups, documents, matrix=matrix_evidence
             )
         else:
             try:

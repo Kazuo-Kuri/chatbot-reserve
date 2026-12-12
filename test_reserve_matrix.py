@@ -1,0 +1,52 @@
+from unittest import TestCase
+from unittest.mock import patch
+
+from expand_reserve_query import understand_reserve_query
+from product_film_matcher import ProductFilmMatcher
+from rag_knowledge_e2 import answer_e2
+from rag_hybrid import INSUFFICIENT
+
+
+class ReserveMatrixTests(TestCase):
+    def setUp(self):
+        self.matcher = ProductFilmMatcher()
+
+    def test_explicit_filters_are_exact_and_negative_results_are_kept(self):
+        evidence = self.matcher.select_evidence(dict(
+            source="matrix", products=["VFR型"], films=["クラフト包材"], colors=["ゴールド"]
+        ))
+        self.assertEqual(evidence["rows"], {"VFR型": {}})
+        self.assertIsNone(self.matcher.select_evidence(dict(
+            source="matrix", products=["架空の製品"], films=[], colors=[]
+        )))
+
+    @patch("rag_hybrid.ask")
+    def test_shared_intent_receives_only_user_history(self, ask):
+        ask.return_value = dict(query="ゴールド印刷が可能な外装", source="matrix",
+                                products=[], films=[], colors=["ゴールド"])
+        query, evidence = understand_reserve_query(None, "どのような外装にできますか？", [
+            {"role":"user","content":"ゴールド印刷できますか？"},
+            {"role":"assistant","content":"この文は業務根拠ではない。"},
+        ], self.matcher)
+        self.assertEqual(query, "ゴールド印刷が可能な外装")
+        self.assertEqual(ask.call_args.args[3]["history"], ["ゴールド印刷できますか？"])
+        self.assertTrue(all(colors == ["ゴールド"] for films in evidence["rows"].values()
+                            for colors in films.values()))
+
+    @patch("rag_hybrid.ask", return_value={"source":"knowledge","query":"クラフト包材の材質"})
+    def test_material_question_does_not_receive_matrix(self, _):
+        self.assertEqual(understand_reserve_query(None, "クラフトの材質は？", [], self.matcher),
+                         ("クラフト包材の材質", None))
+
+    @patch("rag_knowledge_e2.retrieve")
+    @patch("rag_knowledge_e2.ask")
+    def test_matrix_only_requires_matrix_citation_and_model_review(self, ask, retrieval):
+        evidence = self.matcher.select_evidence(dict(
+            source="matrix", products=["VFR型"], films=["クラフト包材"], colors=["ゴールド"]
+        ))
+        result = dict(status="answered", answer="対応していません。", conflict=False,
+                      evidence_ids=["matrix"])
+        ask.side_effect = [result, {"valid":True}, result, {"valid":False}]
+        self.assertEqual(answer_e2(None,"質問","質問",[],[],{},matrix=evidence)[0], "対応していません。")
+        self.assertEqual(answer_e2(None,"質問","質問",[],[],{},matrix=evidence)[0], INSUFFICIENT)
+        retrieval.assert_not_called()
