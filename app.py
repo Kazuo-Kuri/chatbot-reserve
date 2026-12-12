@@ -7,6 +7,7 @@ import ipaddress
 
 from rag_artifacts import load_artifacts
 from rag_hybrid import answer_question, choose, retrieve
+from rag_knowledge_e2 import answer_e2
 import threading
 import traceback
 from datetime import datetime
@@ -30,7 +31,7 @@ import numpy as np
 
 from product_film_matcher import ProductFilmMatcher
 from query_expander import expand_query
-from expand_reserve_query import expand_reserve_query
+from expand_reserve_query import remember_reserve_resolution, understand_reserve_query
 
 
 # ============================================================
@@ -132,15 +133,12 @@ def get_session_history(session_id: str):
 
 def add_to_session_history(session_id: str, role: str, content: str):
     history = get_session_history(session_id)
-    history.append(
-        {
-            "role": role,
-            "content": content,
-        }
-    )
+    turn = {"role": role, "content": content}
+    history.append(turn)
 
     if len(history) > 10:
         history[:] = history[-10:]
+    return turn
 
 
 # ============================================================
@@ -757,7 +755,7 @@ def chat():
             )
         )
 
-        add_to_session_history(
+        user_turn = add_to_session_history(
             session_id,
             "user",
             user_q,
@@ -777,31 +775,22 @@ def chat():
         # Query Expansion
         # ----------------------------------------------------
 
+        matrix_evidence = None
         if use_reserve:
-            expanded_q = (
-                expand_reserve_query(
-                    user_q,
-                    session_history,
-                )
+            expanded_q, matrix_evidence, relevant_history = understand_reserve_query(
+                client, user_q, session_history, pf_matcher
             )
-
+            remember_reserve_resolution(user_turn, expanded_q, matrix_evidence, relevant_history)
         else:
-            expanded_q = (
-                expand_query(
-                    user_q,
-                    session_history,
-                )
-            )
-
-        # Preserve the deterministic product/film matrix path.
-        film_match = pf_matcher.match(user_q, session_history)
-        if film_match.get("type") == "matrix_combinations" and any(
-            word in user_q for word in ("フィルム", "包材", "外装", "素材", "印刷色", "カラー")
-        ):
-            answer = pf_matcher.format_match_info(film_match, fallback=not film_match.get("matched"))
-            add_to_session_history(session_id, "assistant", answer)
-            log_chat_history(user_q, answer, "product_film_matrix", False)
-            return jsonify({"response": answer, "original_question": user_q, "expanded_question": expanded_q})
+            expanded_q = expand_query(user_q, session_history)
+            film_match = pf_matcher.match(user_q, session_history)
+            if film_match.get("type") == "matrix_combinations" and any(
+                word in user_q for word in ("フィルム", "包材", "外装", "素材", "印刷色", "カラー")
+            ):
+                answer = pf_matcher.format_match_info(film_match, fallback=not film_match.get("matched"))
+                add_to_session_history(session_id, "assistant", answer)
+                log_chat_history(user_q, answer, "product_film_matrix", False)
+                return jsonify({"response": answer, "original_question": user_q, "expanded_question": expanded_q})
 
         groups = [("n", index)]
         documents = make_documents("n", faq_questions, faq_answers, knowledge_contents)
@@ -811,16 +800,21 @@ def chat():
                 "r", reserve_faq_questions, reserve_faq_answers, reserve_knowledge_contents
             ))
 
-        try:
-            candidates = retrieve(client, user_q, expanded_q, groups, documents)
-        except Exception:
-            # Full FAQ fallback still works when only the embedding endpoint fails.
-            candidates = {}
-            print("[ERROR retrieving RAG evidence]")
-        selected, sufficient = choose(client, user_q, expanded_q, candidates) if candidates else ({}, False)
-        answer, status, evidence = answer_question(
-            client, base_prompt, user_q, selected, sufficient, documents, candidates
-        )
+        if use_reserve:
+            answer, status, evidence = answer_e2(
+                client, user_q, expanded_q, relevant_history, groups, documents, matrix=matrix_evidence
+            )
+        else:
+            try:
+                candidates = retrieve(client, user_q, expanded_q, groups, documents)
+            except Exception:
+                # Full FAQ fallback still works when only the embedding endpoint fails.
+                candidates = {}
+                print("[ERROR retrieving RAG evidence]")
+            selected, sufficient = choose(client, user_q, expanded_q, candidates) if candidates else ({}, False)
+            answer, status, evidence = answer_question(
+                client, base_prompt, user_q, selected, sufficient, documents, candidates
+            )
         used_sources = {
             ("reserve_" if key.startswith("r") else "") + doc["kind"]
             for key, doc in evidence.items()

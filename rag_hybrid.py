@@ -30,7 +30,7 @@ def lexical_index(documents):
     return terms, {term: math.log1p(len(terms) / count) for term, count in df.items()}
 
 
-def retrieve(client, question, rewritten, groups, documents):
+def retrieve(client, question, rewritten, groups, documents, *, independent_depth=None):
     queries = list(dict.fromkeys((question, rewritten)))
     result = client.embeddings.create(model="text-embedding-3-small", input=queries)
     rows = sorted(result.data, key=lambda row: row.index)
@@ -39,6 +39,8 @@ def retrieve(client, question, rewritten, groups, documents):
     vectors = np.asarray([row.embedding for row in rows], dtype=np.float32)
     if vectors.shape != (len(queries), 1536) or not np.isfinite(vectors).all():
         raise ValueError("Invalid query embeddings")
+    if independent_depth is not None:
+        return retrieve_by_kind(queries, vectors, groups, documents, independent_depth)
     scores = {}
 
     def add(ids):
@@ -71,6 +73,44 @@ def retrieve(client, question, rewritten, groups, documents):
         if len(candidates) == 24:
             break
     return candidates
+
+
+def retrieve_by_kind(queries, vectors, groups, documents, depth):
+    scores = {}
+
+    def add(keys):
+        for rank, key in enumerate(keys[:depth], 1):
+            scores[key] = scores.get(key, 0) + 1 / (10 + rank)
+
+    kinds = ("knowledge", "faq")
+    for prefix, index in groups:
+        _, neighbors = index.search(vectors, index.ntotal)
+        for row in neighbors:
+            keys = [f"{prefix}{number}" for number in row if number >= 0]
+            for kind in kinds:
+                add([key for key in keys if documents.get(key, {}).get("kind") == kind])
+
+    results = {}
+    for kind in kinds:
+        entries = tuple((key, doc["text"]) for key, doc in documents.items() if doc["kind"] == kind)
+        terms, weights = lexical_index(entries)
+        for query in queries:
+            query_terms = grams(query)
+            ranks = []
+            for (key, _), row in zip(entries, terms):
+                matching = query_terms & row
+                if matching:
+                    ranks.append((sum(weights[term] for term in sorted(matching)) / math.sqrt(len(row)), key))
+            add([key for _, key in sorted(ranks, reverse=True)])
+        seen = set()
+        for key in sorted((key for key, _ in entries if key in scores), key=scores.get, reverse=True):
+            fingerprint = normalize(documents[key]["text"])
+            if fingerprint not in seen:
+                seen.add(fingerprint)
+                results[key] = documents[key]
+                if len(seen) >= depth:
+                    break
+    return results
 
 
 def ask(client, model, system, payload):

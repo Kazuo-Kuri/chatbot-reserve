@@ -49,6 +49,36 @@ class ProductFilmMatcher:
         res = self.get_films_for_color(color_names)
         return {"matched": res["matched"], "type": "color_to_film_colors", "color": res["color"], "film_colors": res["films"]}
 
+    def catalog(self):
+        return {
+            "products": list(self.data),
+            "films": sorted({film for films in self.data.values() for film in films}),
+            "colors": sorted({color for films in self.data.values() for colors in films.values() for color in colors}),
+        }
+
+    def select_evidence(self, selection):
+        """Validate canonical filters and preserve explicit negative results."""
+        catalog = self.catalog()
+        filters = {}
+        for key, names in catalog.items():
+            values = selection.get(key)
+            if not isinstance(values, list) or any(not isinstance(v, str) or v not in names for v in values):
+                return None
+            filters[key] = set(values)
+        rows = {}
+        for product, films in self.data.items():
+            if filters["products"] and product not in filters["products"]:
+                continue
+            selected = {}
+            for film, colors in films.items():
+                if filters["films"] and film not in filters["films"]:
+                    continue
+                eligible = [color for color in colors if not filters["colors"] or color in filters["colors"]]
+                if eligible:
+                    selected[film] = eligible
+            rows[product] = selected
+        return {"scope": selection["source"], "filters": {k: sorted(v) for k,v in filters.items()}, "rows": rows}
+
     def match(self, user_input, history=None):
         """登録済み組み合わせをすべて列挙。未指定の軸は全候補を検索。"""
         try:
