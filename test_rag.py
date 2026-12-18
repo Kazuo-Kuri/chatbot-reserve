@@ -80,7 +80,7 @@ class RagTests(unittest.TestCase):
             docs = request["documents"]
             selected = [k for k in (prefix+"0", prefix+str(nfaq)) if k in docs]
             payload = ({"ids": selected, "sufficient": bool(selected)}
-                       if kwargs["model"] == "gpt-5.6-luna" else
+                       if kwargs["model"] == "gpt-6-luna" else
                        {"status": "insufficient" if indices is not None else "answered",
                         "answer": "回答", "conflict": False, "evidence_ids": selected if indices is None else []})
             return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))])
@@ -102,8 +102,8 @@ class RagTests(unittest.TestCase):
         else:
             e['expand_query'].assert_called_once_with(question, [])
         call = next(call.kwargs for call in reversed(e['client'].chat.completions.create.call_args_list)
-                    if call.kwargs["model"] == "gpt-5.6-sol")
-        self.assertEqual(call['model'], 'gpt-5.6-sol')
+                    if call.kwargs["model"] == "gpt-6.2-sol")
+        self.assertEqual(call['model'], 'gpt-6.2-sol')
         payload = json.loads(call['messages'][1]['content'])
         prefix = 'reserve_' if reserve else ''
         texts = [doc["text"] for doc in payload["documents"].values()]
@@ -210,7 +210,7 @@ class RagTests(unittest.TestCase):
                 row.embedding = vector
             e['chat']()
             answer_call = next(call.kwargs for call in reversed(e['client'].chat.completions.create.call_args_list)
-                               if call.kwargs["model"] == "gpt-5.6-sol")
+                               if call.kwargs["model"] == "gpt-6.2-sol")
             prompt = json.loads(answer_call["messages"][1]["content"])
             self.assertIn(e[prefix+'knowledge_contents'][0], [x["text"] for x in prompt["documents"].values()])
 

@@ -42,7 +42,7 @@ def expand_query(user_input, session_history):
         ]
 
         response = openai.chat.completions.create(
-            model="gpt-5.6-luna",
+            model="gpt-6-luna",
             messages=cast(Any, prompt),
             max_completion_tokens=512,
             timeout=8.0,
